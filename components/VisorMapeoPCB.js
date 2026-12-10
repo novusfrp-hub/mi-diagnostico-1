@@ -3267,7 +3267,7 @@ export default function VisorMapeoPCB({
 
   // --- Reproductor de Animación Secuencial (Red Activa o Secuencia Multi-Red) ---
   const redesDisponiblesSector = useMemo(() => {
-    const mapa = new Map();
+    const mapa = new globalThis.Map();
     componentesVisibles.forEach(c => {
       (c.pads || []).forEach(p => {
         if (!p || !esRedPropagable(p.netName)) return;
@@ -5124,9 +5124,9 @@ export default function VisorMapeoPCB({
                 <div style={{ backgroundColor: '#090d16', padding: '12px 14px', borderRadius: '8px', border: '1px solid #1e293b' }}>
                   <div style={{ fontSize: '0.72rem', fontWeight: 'bold', color: '#fbbf24', marginBottom: '8px', textTransform: 'uppercase' }}>⌨️ Combinaciones y Atajos de Teclado</div>
                   <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '0.76rem', color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                    <li><strong>Ctrl + D:</strong> Duplica el componente seleccionado como <strong>molde limpio</strong> (mismo tamaño/forma, red nueva) en la posición del cursor.</li>
-                    <li><strong>Ctrl + Shift + D:</strong> Duplica el componente heredando la <strong>misma red y valores sanos</strong> (ideal para seguir continuidad) en la posición del cursor.</li>
-                    <li><strong>Ctrl + Alt + D / Ctrl + Alt + Shift + D:</strong> Duplica bloqueando estrictamente el eje <strong>Horizontal o Vertical</strong> respecto al original.</li>
+                    <li><strong>Ctrl + D (Solo en 🛠️ Estudio):</strong> Duplica el componente seleccionado como <strong>molde limpio</strong> (mismo tamaño/forma, red nueva) en la posición del cursor.</li>
+                    <li><strong>Ctrl + Shift + D (Solo en 🛠️ Estudio):</strong> Duplica el componente heredando la <strong>misma red y valores sanos</strong> (ideal para seguir continuidad) en la posición del cursor.</li>
+                    <li><strong>Ctrl + Alt + D / Ctrl + Alt + Shift + D (Solo en 🛠️ Estudio):</strong> Duplica bloqueando estrictamente el eje <strong>Horizontal o Vertical</strong> respecto al original.</li>
                     <li><strong>R:</strong> Rota el componente seleccionado 90° (Estudio).</li>
                     <li><strong>Clic derecho / ✕ en tramo:</strong> Elimina solo esa línea de la red activa.</li>
                     <li><strong>⇄ Flujo / ▶ Animar:</strong> Invierte el sentido de las rayitas o anima el recorrido paso a paso.</li>

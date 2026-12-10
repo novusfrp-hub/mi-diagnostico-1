@@ -1756,9 +1756,6 @@ export default function AppDiagnostico() {
     setModoFpcBateria('diagnostico');
 
     setCambiosPendientesDocktest(false);
-    setCambiosPendientesFpc(false);
-    setCambiosPendientesIc(false);
-    setCambiosPendientesFpcBateria(false);
   };
 
   const reproducirBip = () => { try { const audioCtx = new (window.AudioContext || window.webkitAudioContext)(); const oscillator = audioCtx.createOscillator(); oscillator.type = 'sine'; oscillator.frequency.setValueAtTime(1200, audioCtx.currentTime); oscillator.connect(audioCtx.destination); oscillator.start(); oscillator.stop(audioCtx.currentTime + 0.1); } catch (e) { } };
@@ -1915,7 +1912,6 @@ export default function AppDiagnostico() {
           const bateriaMod = { ...bateriaAct, pines: nuevosPines };
           modeloActualizado.fpcBateria = bateriaMod;
           setModeloActivo(modeloActualizado);
-          setCambiosPendientesFpcBateria(true);
           setPinActivoFpcBateria(prev => {
             const nextPin = Number(prev) + 1;
             const totalPines = bateriaAct?.pines?.length || 0;
@@ -2515,7 +2511,6 @@ export default function AppDiagnostico() {
     if (nuevaUrl !== null) {
       const bateriaMod = { ...bat, [tipo === 'placa' ? 'imgPlaca' : 'imgEsquema']: nuevaUrl };
       setModeloActivo(prev => ({ ...prev, fpcBateria: bateriaMod }));
-      setCambiosPendientesFpcBateria(true);
     }
   };
 
@@ -3886,9 +3881,9 @@ export default function AppDiagnostico() {
                               'En Diagnóstico y Estudio tienes el Mini Visor del Multímetro en la esquina superior izquierda con botón directo Conectar / USB ON.'
                             ],
                             atajos: [
-                              'Ctrl + D: Duplicar componente seleccionado como molde limpio (mismo tamaño/forma, red nueva) en la posición del cursor.',
-                              'Ctrl + Shift + D: Duplicar componente heredando la misma red y valores sanos (ideal para seguir continuidad) en la posición del cursor.',
-                              'Ctrl + Alt + D / Ctrl + Alt + Shift + D: Duplicar bloqueando estrictamente el eje Horizontal o Vertical.',
+                              'Ctrl + D (Solo en 🛠️ Estudio): Duplicar componente seleccionado como molde limpio (mismo tamaño/forma, red nueva) en la posición del cursor.',
+                              'Ctrl + Shift + D (Solo en 🛠️ Estudio): Duplicar componente heredando la misma red y valores sanos (ideal para seguir continuidad) en la posición del cursor.',
+                              'Ctrl + Alt + D / Ctrl + Alt + Shift + D (Solo en 🛠️ Estudio): Duplicar bloqueando estrictamente el eje Horizontal o Vertical.',
                               'R: Rotar componente 90° (Estudio).',
                               'Clic derecho / ✕ en tramo: Eliminar solo esa pista de la red activa (sin borrar pads ni mediciones).',
                               '⇄ Flujo / ▶ Animar / 🎬 Secuencias: Invertir sentido de flujo, animar pads secuencialmente y exportar video WebM (video exclusivo de Estudio; reproducción en Consulta).',
@@ -4251,7 +4246,6 @@ export default function AppDiagnostico() {
                             const arrNuevo = typeof updater === 'function' ? updater(modeloActivo.fpcBateria.pines) : updater;
                             const bateriaMod = { ...modeloActivo.fpcBateria, pines: arrNuevo };
                             setModeloActivo(prev => ({ ...prev, fpcBateria: bateriaMod }));
-                            setCambiosPendientesFpcBateria(true);
                           }}
                           pinActivo={pinActivoFpcBateria}
                           setPinActivo={setPinActivoFpcBateria}
@@ -4305,18 +4299,15 @@ export default function AppDiagnostico() {
                               };
                               setModeloActivo(prev => ({ ...prev, fpcBateria: bateriaMod }));
                               setPinActivoFpcBateria(1);
-                              setCambiosPendientesFpcBateria(true);
                             } else {
                               const bateriaMod = { ...modeloActivo.fpcBateria, estiloLayout: nuevoEstilo };
                               setModeloActivo(prev => ({ ...prev, fpcBateria: bateriaMod }));
-                              setCambiosPendientesFpcBateria(true);
                             }
                           }}
                           onRestablecerOriginal={() => {
                             const batOriginal = inicializarFpcBateria(modeloActivo);
                             setModeloActivo(prev => ({ ...prev, fpcBateria: batOriginal }));
                             setPinActivoFpcBateria(1);
-                            setCambiosPendientesFpcBateria(true);
                           }}
                           onCambiarNumPines={(nuevoNum) => {
                             const cantActual = modeloActivo.fpcBateria.pines?.length || 0;
@@ -4346,7 +4337,6 @@ export default function AppDiagnostico() {
                             }
                             const bateriaMod = { ...modeloActivo.fpcBateria, pines: nuevosPines };
                             setModeloActivo(prev => ({ ...prev, fpcBateria: bateriaMod }));
-                            setCambiosPendientesFpcBateria(true);
                           }}
                           onAplicarPreset={(preset) => {
                             const pinesActualizados = preset.pines.map((p, idx) => {
@@ -4374,7 +4364,6 @@ export default function AppDiagnostico() {
                             };
                             setModeloActivo(prev => ({ ...prev, fpcBateria: bateriaMod }));
                             setPinActivoFpcBateria(1);
-                            setCambiosPendientesFpcBateria(true);
                           }}
                           onRegistrarOL={() => avanzarPinMagico('OL')}
                         />
