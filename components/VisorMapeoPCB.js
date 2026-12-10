@@ -12,6 +12,7 @@ import BoardviewRatsnest, {
   crearEdgeKey,
   resolverAristasRed
 } from './BoardviewRatsnest';
+import { exportarVideoAnimacionBoardview } from '../utils/boardviewVideoExporter';
 import {
   normalizarNetName,
   esRedPropagable,
@@ -174,7 +175,7 @@ export const deducirCategoriaDeNet = (netName, pad = null) => {
 
   // SENSADO (Térmico / ADC / Sensores / Batería / Identificación)
   if (
-    /(THERM|TEMP|SENSE|ISENSE|CSENSE|_ADC$|ADC_|JACK_DET|EAR_DET|BOARD_ID|SAR_|ANT_ID|NTC)/i.test(n)
+    /(THERM|_THM|THM_|TEMP|SENSE|ISENSE|CSENSE|_ADC$|ADC_|JACK_DET|EAR_DET|BOARD_ID|SAR_|ANT_ID|NTC)/i.test(n)
   ) {
     return 'sensado';
   }
@@ -191,9 +192,9 @@ export const deducirCategoriaDeNet = (netName, pad = null) => {
     return 'control';
   }
 
-  // COMUNICACIÓN (Datos / Buses / Protocolos de señal diferencial)
+  // COMUNICACIÓN (Datos / Buses / Protocolos de señal diferencial / USB-PD CC1-CC2)
   if (
-    /(I2C|SPI|UART|USB|MIPI|DSI|CSI|RFFE|SWI|BPI|DATA|SDA|SCL|MOSI|MISO|DP|DN|TX|RX|CAN|BUS|RX_P|RX_N|TX_P|TX_N)/i.test(n)
+    /(^CC[12]$|_CC[12]$|USB_CC[12]|^SBU[12]$|_SBU[12]$|I2C|SPI|UART|USB|MIPI|DSI|CSI|RFFE|SWI|BPI|DATA|SDA|SCL|MOSI|MISO|DP|DN|TX|RX|CAN|BUS|RX_P|RX_N|TX_P|TX_N)/i.test(n)
   ) {
     return 'comunicacion';
   }
@@ -498,6 +499,12 @@ export default function VisorMapeoPCB({
     const secInit = sectorInicial || 'Placa Completa';
     return (sectoresIniciales && sectoresIniciales[secInit]?.rutasRedes) || {};
   });
+  const [secuencias, setSecuencias] = useState(() => {
+    const secInit = sectorInicial || 'Placa Completa';
+    return (sectoresIniciales && Array.isArray(sectoresIniciales[secInit]?.secuencias))
+      ? sectoresIniciales[secInit].secuencias
+      : [];
+  });
 
   // --- Capas de Imágenes de Fondo (Placa Cara A, Placa Cara B + Esquemático) ---
   const [capaActiva, setCapaActiva] = useState('placa'); // 'placa' | 'esquema'
@@ -630,6 +637,7 @@ export default function VisorMapeoPCB({
         if (secData.imagenCaraA) setImgPlacaCaraAUrl(secData.imagenCaraA);
         if (secData.imagenCaraB) setImgPlacaCaraBUrl(secData.imagenCaraB);
         setRutasRedes(secData.rutasRedes || {});
+        setSecuencias(Array.isArray(secData.secuencias) ? secData.secuencias : []);
       }
     }
   }, [sectoresIniciales, modeloId, nombreModelo, sectorInicial]);
@@ -695,6 +703,12 @@ export default function VisorMapeoPCB({
   const [modoConectarPistas, setModoConectarPistas] = useState(false);
   const [padOrigenConexion, setPadOrigenConexion] = useState(null);
   const [modalAyudaAbierto, setModalAyudaAbierto] = useState(false);
+  const [panelSecuenciasAbierto, setPanelSecuenciasAbierto] = useState(false);
+  const [reproduccionActiva, setReproduccionActiva] = useState(null);
+  const [exportandoVideoProgreso, setExportandoVideoProgreso] = useState(null);
+  const [secuenciaDraftNombre, setSecuenciaDraftNombre] = useState('');
+  const [secuenciaDraftPasos, setSecuenciaDraftPasos] = useState([]); // [{ netName, sentido, etiqueta }]
+  const [secuenciaEditandoId, setSecuenciaEditandoId] = useState(null);
 
   // Referencias al SVG, contenedor y cursor para Ctrl+D
   const svgRef = useRef(null);
@@ -704,16 +718,25 @@ export default function VisorMapeoPCB({
   const duplicarCompRef = useRef(null);
   const modoConectarPistasRef = useRef(false);
   const modalAyudaAbiertoRef = useRef(false);
+  const panDownPosRef = useRef(null);
+  const esModoVistaRef = useRef(esModoVista);
 
   useEffect(() => { puedeEditarMapaRef.current = puedeEditarMapa; }, [puedeEditarMapa]);
   useEffect(() => { modoConectarPistasRef.current = modoConectarPistas; }, [modoConectarPistas]);
   useEffect(() => { modalAyudaAbiertoRef.current = modalAyudaAbierto; }, [modalAyudaAbierto]);
+  useEffect(() => { esModoVistaRef.current = esModoVista; }, [esModoVista]);
 
   // Cancelar modo conectar pistas al cambiar herramienta, cara, sector o salir de edición
   useEffect(() => {
     setModoConectarPistas(false);
     setPadOrigenConexion(null);
   }, [tool, caraPlaca, sectorPlaca, puedeEditarMapa]);
+
+  // Detener reproducción si cambia de sector o cara
+  useEffect(() => {
+    setReproduccionActiva(null);
+    setPanelSecuenciasAbierto(false);
+  }, [caraPlaca, sectorPlaca]);
 
   useEffect(() => { zoomRef.current = zoom; }, [zoom]);
   useEffect(() => { posicionRef.current = posicion; }, [posicion]);
@@ -790,12 +813,12 @@ export default function VisorMapeoPCB({
         }
         return;
       }
-      // Ctrl + D / Ctrl + Shift + D: Duplicar componente seleccionado (Molde Limpio / Misma Red)
+      // Ctrl + D / Ctrl + Shift + D / Ctrl + Alt + D: Duplicar componente seleccionado (Molde Limpio / Misma Red / Eje H-V)
       if ((e.ctrlKey || e.metaKey) && (e.key === 'd' || e.key === 'D')) {
         if (document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA' && document.activeElement.tagName !== 'SELECT') {
           e.preventDefault();
           if (puedeEditarMapaRef.current && selectedCompId && duplicarCompRef.current) {
-            duplicarCompRef.current(Boolean(e.shiftKey));
+            duplicarCompRef.current(Boolean(e.shiftKey), Boolean(e.altKey));
           }
           return;
         }
@@ -841,6 +864,9 @@ export default function VisorMapeoPCB({
           setAvisoHudInline(null);
         } else if (drawerFpcAbiertoRef.current) {
           setDrawerFpcAbierto(false);
+        } else if (esModoVistaRef.current) {
+          setSelectedCompId(null);
+          setSelectedPadId(null);
         } else {
           setDrawingStep(0);
           setPad1Temp(null);
@@ -1045,7 +1071,8 @@ export default function VisorMapeoPCB({
           imagenCaraB: imgPlacaCaraBUrl === IMAGEN_PREDETERMINADA ? '' : imgPlacaCaraBUrl,
           imagenEsquema: imgEsquemaUrl,
           componentes: componentes,
-          rutasRedes: rutasRedes
+          rutasRedes: rutasRedes,
+          secuencias: secuencias
         }
       };
       onCambiosRef.current({
@@ -1058,7 +1085,7 @@ export default function VisorMapeoPCB({
       });
     }, 400);
     return () => clearTimeout(t);
-  }, [componentes, imgPlacaCaraAUrl, imgPlacaCaraBUrl, imgEsquemaUrl, sectorPlaca, sectores, modoOperacion, rutasRedes, modeloId, nombreModelo]);
+  }, [componentes, imgPlacaCaraAUrl, imgPlacaCaraBUrl, imgEsquemaUrl, sectorPlaca, sectores, modoOperacion, rutasRedes, secuencias, modeloId, nombreModelo]);
 
   // Sonido Beep Sintetizado de Confirmación (Web Audio API)
   const playBeep = useCallback(() => {
@@ -1791,6 +1818,7 @@ export default function VisorMapeoPCB({
 
     if (tool === 'pan' || e.button === 1 || e.button === 2 || (esModoVista && e.button === 0)) {
       e.preventDefault();
+      panDownPosRef.current = { x: e.clientX, y: e.clientY, button: e.button };
       setIsPanning(true);
       setPanStart({ x: e.clientX - posicionRef.current.x, y: e.clientY - posicionRef.current.y });
       return;
@@ -1957,9 +1985,17 @@ export default function VisorMapeoPCB({
     }
   };
 
-  const handleMouseUp = () => {
+  const handleMouseUp = (e) => {
     if (isPanning) {
       setIsPanning(false);
+      if (esModoVista && panDownPosRef.current && panDownPosRef.current.button === 0 && e) {
+        const dist = Math.hypot(e.clientX - panDownPosRef.current.x, e.clientY - panDownPosRef.current.y);
+        if (dist < 4) {
+          setSelectedCompId(null);
+          setSelectedPadId(null);
+        }
+      }
+      panDownPosRef.current = null;
       return;
     }
 
@@ -3194,7 +3230,8 @@ export default function VisorMapeoPCB({
       copia[rutaNetKeyActiva] = {
         _modo: 'manual',
         _aristas: [...keysActuales, nuevoEdgeKey],
-        _nodos: configNet.nodos || {}
+        _nodos: configNet.nodos || {},
+        _sentido: configNet.sentido || 1
       };
       return copia;
     });
@@ -3206,8 +3243,257 @@ export default function VisorMapeoPCB({
     return true;
   }, [modoConectarPistas, puedeEditarMapa, activeNetName, rutaNetKeyActiva, padOrigenConexion, componentesVisibles, rutasRedes, guardarSnapshotHistorial]);
 
-  // --- Duplicado Rápido de Componente (Ctrl + D: Molde Limpio | Ctrl + Shift + D: Misma Red/Continuidad) ---
-  const duplicarComponenteSeleccionado = useCallback((conMismaRed = false) => {
+  const invertirSentidoRedActiva = useCallback(() => {
+    if (!rutaNetKeyActiva || !activeNetName) return;
+    guardarSnapshotHistorial();
+    let nuevoSentido = 1;
+    setRutasRedes(prev => {
+      const copia = { ...prev };
+      const cfg = normalizarConfigRutaNet(copia[rutaNetKeyActiva]);
+      nuevoSentido = cfg.sentido === -1 ? 1 : -1;
+      copia[rutaNetKeyActiva] = {
+        _modo: cfg.modo,
+        ...(cfg.modo === 'manual' && Array.isArray(cfg.aristas) ? { _aristas: cfg.aristas } : {}),
+        _nodos: cfg.nodos || {},
+        _sentido: nuevoSentido
+      };
+      return copia;
+    });
+    setAvisoHudInline({
+      tipo: 'exito',
+      texto: `⇄ Sentido de flujo invertido en ${activeNetName} (${nuevoSentido === -1 ? 'Inverso ←' : 'Normal →'}).`
+    });
+  }, [rutaNetKeyActiva, activeNetName, guardarSnapshotHistorial]);
+
+  // --- Reproductor de Animación Secuencial (Red Activa o Secuencia Multi-Red) ---
+  const redesDisponiblesSector = useMemo(() => {
+    const mapa = new Map();
+    componentesVisibles.forEach(c => {
+      (c.pads || []).forEach(p => {
+        if (!p || !esRedPropagable(p.netName)) return;
+        const norm = normalizarNetName(p.netName);
+        if (!mapa.has(norm)) mapa.set(norm, { netNorm: norm, netName: p.netName, count: 0 });
+        mapa.get(norm).count++;
+      });
+    });
+    return Array.from(mapa.values()).filter(r => r.count >= 2).sort((a, b) => a.netName.localeCompare(b.netName));
+  }, [componentesVisibles]);
+
+  const buscarComponentePuente = useCallback((netA, netB) => {
+    if (!netA || !netB) return null;
+    const normA = normalizarNetName(netA);
+    const normB = normalizarNetName(netB);
+    if (!normA || !normB || normA === normB) return null;
+    for (const c of componentesVisibles) {
+      if (!c || !Array.isArray(c.pads)) continue;
+      let tieneA = false;
+      let tieneB = false;
+      for (const p of c.pads) {
+        if (!p || !esRedPropagable(p.netName)) continue;
+        const pn = normalizarNetName(p.netName);
+        if (pn === normA) tieneA = true;
+        if (pn === normB) tieneB = true;
+      }
+      if (tieneA && tieneB) return c;
+    }
+    return null;
+  }, [componentesVisibles]);
+
+  const iniciarReproduccionPasos = useCallback(({ modo = 'secuencia', secuenciaId = null, nombreTitulo = 'Recorrido', pasos = [] }) => {
+    if (!Array.isArray(pasos) || pasos.length === 0) return;
+    const primerPaso = pasos[0];
+    setReproduccionActiva({
+      modo,
+      secuenciaId,
+      nombreTitulo,
+      pasos,
+      pasoIdx: 0,
+      netNorm: normalizarNetName(primerPaso.netName),
+      progreso: 0,
+      enPuente: false,
+      compPuenteId: null,
+      compPuenteNombre: null,
+      pausado: false,
+      velocidad: 1,
+      loop: true
+    });
+    // Seleccionar un pad de la red inicial para mantener el contexto visual
+    const norm0 = normalizarNetName(primerPaso.netName);
+    for (const c of componentesVisibles) {
+      const pMatch = (c.pads || []).find(p => p && normalizarNetName(p.netName) === norm0);
+      if (pMatch) {
+        setSelectedCompId(c.id);
+        setSelectedPadId(pMatch.id);
+        break;
+      }
+    }
+    if (modoHilos === 'off') setModoHilos('activo');
+  }, [componentesVisibles, modoHilos]);
+
+  const iniciarAnimacionRedActiva = useCallback(() => {
+    if (!activeNetName || !esRedPropagable(activeNetName)) return;
+    iniciarReproduccionPasos({
+      modo: 'red',
+      nombreTitulo: activeNetName,
+      pasos: [{
+        netName: activeNetName,
+        sentido: configRutaRedActiva.sentido || 1,
+        etiqueta: 'Recorrido de continuidad'
+      }]
+    });
+  }, [activeNetName, configRutaRedActiva.sentido, iniciarReproduccionPasos]);
+
+  // Loop ligero de animación secuencial (0% CPU cuando está detenido o pausado)
+  useEffect(() => {
+    if (!reproduccionActiva || reproduccionActiva.pausado) return;
+    let rafId = null;
+    let lastTs = performance.now();
+
+    const tick = (now) => {
+      const dt = Math.min(80, now - lastTs);
+      lastTs = now;
+
+      setReproduccionActiva(prev => {
+        if (!prev || prev.pausado) return prev;
+        const pasos = prev.pasos || [];
+        if (pasos.length === 0) return null;
+
+        const duracionPasoMs = 1900 / (prev.velocidad || 1);
+        const duracionPuenteMs = 520 / (prev.velocidad || 1);
+
+        if (prev.enPuente) {
+          const nextProg = prev.progreso + dt / duracionPuenteMs;
+          if (nextProg < 1) return { ...prev, progreso: nextProg };
+          const nextIdx = prev.pasoIdx + 1;
+          if (nextIdx >= pasos.length) {
+            if (!prev.loop) return { ...prev, enPuente: false, progreso: 1, pausado: true };
+            return {
+              ...prev,
+              pasoIdx: 0,
+              netNorm: normalizarNetName(pasos[0].netName),
+              progreso: 0,
+              enPuente: false,
+              compPuenteId: null,
+              compPuenteNombre: null
+            };
+          }
+          return {
+            ...prev,
+            pasoIdx: nextIdx,
+            netNorm: normalizarNetName(pasos[nextIdx].netName),
+            progreso: 0,
+            enPuente: false,
+            compPuenteId: null,
+            compPuenteNombre: null
+          };
+        }
+
+        const nextProg = prev.progreso + dt / duracionPasoMs;
+        if (nextProg < 1) {
+          return { ...prev, progreso: nextProg };
+        }
+
+        // Paso completado: verificar si hay siguiente paso y componente puente
+        const nextIdx = prev.pasoIdx + 1;
+        if (nextIdx < pasos.length) {
+          const puente = buscarComponentePuente(pasos[prev.pasoIdx].netName, pasos[nextIdx].netName);
+          if (puente) {
+            return {
+              ...prev,
+              progreso: 0,
+              enPuente: true,
+              compPuenteId: puente.id,
+              compPuenteNombre: puente.nombre
+            };
+          }
+          return {
+            ...prev,
+            pasoIdx: nextIdx,
+            netNorm: normalizarNetName(pasos[nextIdx].netName),
+            progreso: 0,
+            enPuente: false,
+            compPuenteId: null,
+            compPuenteNombre: null
+          };
+        }
+
+        if (prev.loop) {
+          return {
+            ...prev,
+            pasoIdx: 0,
+            netNorm: normalizarNetName(pasos[0].netName),
+            progreso: 0,
+            enPuente: false,
+            compPuenteId: null,
+            compPuenteNombre: null
+          };
+        }
+
+        return { ...prev, progreso: 1, pausado: true };
+      });
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [Boolean(reproduccionActiva), reproduccionActiva?.pausado, buscarComponentePuente]);
+
+  // Sincronizar selección de pad cuando la secuencia cambia de red
+  useEffect(() => {
+    if (!reproduccionActiva || !reproduccionActiva.netNorm) return;
+    const norm = reproduccionActiva.netNorm;
+    const padActualNorm = padActivo ? normalizarNetName(padActivo.netName) : '';
+    if (padActualNorm === norm) return;
+    for (const c of componentesVisibles) {
+      const pMatch = (c.pads || []).find(p => p && normalizarNetName(p.netName) === norm);
+      if (pMatch) {
+        setSelectedCompId(c.id);
+        setSelectedPadId(pMatch.id);
+        break;
+      }
+    }
+  }, [reproduccionActiva?.netNorm]);
+
+  const lanzarExportacionVideo = useCallback(async (titulo, pasos) => {
+    if (!puedeEditarMapa || exportandoVideoProgreso !== null) return;
+    const imgUrl = capaActiva === 'esquema' && imgEsquemaUrl
+      ? imgEsquemaUrl
+      : (caraPlaca === 'B' ? imgPlacaCaraBUrl : imgPlacaCaraAUrl);
+    const size = capaActiva === 'esquema' ? esquemaSize : placaSize;
+    try {
+      setExportandoVideoProgreso(1);
+      await exportarVideoAnimacionBoardview({
+        imgUrl,
+        placaSize: size,
+        componentesVisibles,
+        rutasRedes,
+        caraPlaca,
+        pasos,
+        obtenerCategoriaInfo,
+        nombreTitulo: titulo || 'Secuencia PCB',
+        nombreArchivo: `${(nombreModelo || 'placa').replace(/\s+/g, '_')}_${(titulo || 'secuencia').replace(/\s+/g, '_')}.webm`,
+        velocidad: reproduccionActiva?.velocidad || 1,
+        onProgreso: (pct) => setExportandoVideoProgreso(pct)
+      });
+      setAvisoHudInline({
+        tipo: 'exito',
+        texto: `🎥 Video WebM exportado correctamente (${titulo}).`
+      });
+    } catch (err) {
+      setAvisoHudInline({
+        tipo: 'alerta',
+        texto: `⚠️ No se pudo exportar el video: ${err?.message || 'Error desconocido'}`
+      });
+    } finally {
+      setExportandoVideoProgreso(null);
+    }
+  }, [puedeEditarMapa, exportandoVideoProgreso, capaActiva, imgEsquemaUrl, caraPlaca, imgPlacaCaraBUrl, imgPlacaCaraAUrl, esquemaSize, placaSize, componentesVisibles, rutasRedes, nombreModelo, reproduccionActiva?.velocidad]);
+
+  // --- Duplicado Rápido de Componente (Ctrl + D: Molde Limpio | Ctrl + Shift + D: Misma Red | +Alt: Bloqueo Eje H/V) ---
+  const duplicarComponenteSeleccionado = useCallback((conMismaRed = false, bloquearEje = false) => {
     if (!puedeEditarMapa || !selectedCompId) return;
     const orig = componentes.find(c => c && c.id === selectedCompId);
     if (!orig) return;
@@ -3226,12 +3512,29 @@ export default function VisorMapeoPCB({
     const nombreNuevo = `${prefix}${maxNum + 1}`;
 
     const cursorPos = lastMouseCanvasPosRef.current;
-    const destX = cursorPos
+    let destX = cursorPos
       ? Math.round(cursorPos.x - (orig.w || 20) / 2)
       : Math.round(orig.x + 14);
-    const destY = cursorPos
+    let destY = cursorPos
       ? Math.round(cursorPos.y - (orig.h || 20) / 2)
       : Math.round(orig.y + 14);
+
+    let ejeBloqueadoLabel = '';
+    if (cursorPos && bloquearEje) {
+      const dx = cursorPos.x - (orig.x + (orig.w || 20) / 2);
+      const dy = cursorPos.y - (orig.y + (orig.h || 20) / 2);
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        destY = Math.round(orig.y);
+        ejeBloqueadoLabel = ' [Eje H]';
+      } else {
+        destX = Math.round(orig.x);
+        ejeBloqueadoLabel = ' [Eje V]';
+      }
+    } else if (cursorPos) {
+      // Imán suave de 10px para alinear fácilmente en fila o columna
+      if (Math.abs(destX - orig.x) <= 10) destX = Math.round(orig.x);
+      if (Math.abs(destY - orig.y) <= 10) destY = Math.round(orig.y);
+    }
 
     let redPrincipalClon = null;
     const nuevosPads = (orig.pads || []).map((p, idx) => {
@@ -3292,8 +3595,8 @@ export default function VisorMapeoPCB({
     setAvisoHudInline({
       tipo: 'exito',
       texto: conMismaRed
-        ? `🔗 Clon de continuidad creado: ${nombreNuevo}${redPrincipalClon ? ` (${redPrincipalClon})` : ''}`
-        : `📋 Molde limpio duplicado: ${nombreNuevo}`
+        ? `🔗 Clon de continuidad${ejeBloqueadoLabel}: ${nombreNuevo}${redPrincipalClon ? ` (${redPrincipalClon})` : ''}`
+        : `📋 Molde limpio${ejeBloqueadoLabel}: ${nombreNuevo}`
     });
   }, [puedeEditarMapa, selectedCompId, componentes, caraPlaca, guardarSnapshotHistorial]);
 
@@ -3345,7 +3648,8 @@ export default function VisorMapeoPCB({
         imagenCaraB: imgPlacaCaraBUrl === IMAGEN_PREDETERMINADA ? '' : imgPlacaCaraBUrl,
         imagenEsquema: imgEsquemaUrl,
         componentes: compsSeguros,
-        rutasRedes: rutasRedes
+        rutasRedes: rutasRedes,
+        secuencias: secuencias
       }
     };
     const res = await onGuardar({
@@ -3367,7 +3671,7 @@ export default function VisorMapeoPCB({
         texto: `⚠️ Sin nube (${res.error}). Respaldado en este navegador.`
       });
     }
-  }, [onGuardar, puedeEditarMapa, guardando, sectores, sectorPlaca, imgPlacaCaraAUrl, imgPlacaCaraBUrl, imgEsquemaUrl, componentes, rutasRedes]);
+  }, [onGuardar, puedeEditarMapa, guardando, sectores, sectorPlaca, imgPlacaCaraAUrl, imgPlacaCaraBUrl, imgEsquemaUrl, componentes, rutasRedes, secuencias]);
 
   useEffect(() => {
     guardarManualRef.current = ejecutarGuardadoManualBoardview;
@@ -3389,14 +3693,16 @@ export default function VisorMapeoPCB({
       imagenCaraB: imgPlacaCaraBUrl === IMAGEN_PREDETERMINADA ? '' : imgPlacaCaraBUrl,
       imagenEsquema: imgEsquemaUrl,
       componentes: componentes,
-      rutasRedes: rutasRedes
+      rutasRedes: rutasRedes,
+      secuencias: secuencias
     } : (sectores[origen] || {
       nombre: destino,
       imagenCaraA: '',
       imagenCaraB: '',
       imagenEsquema: '',
       componentes: [],
-      rutasRedes: {}
+      rutasRedes: {},
+      secuencias: []
     });
 
     const copia = { ...sectores };
@@ -3475,7 +3781,8 @@ export default function VisorMapeoPCB({
         imagenCaraB: imgPlacaCaraBUrl === IMAGEN_PREDETERMINADA ? '' : imgPlacaCaraBUrl,
         imagenEsquema: imgEsquemaUrl,
         componentes: componentes,
-        rutasRedes: rutasRedes
+        rutasRedes: rutasRedes,
+        secuencias: secuencias
       }
     };
 
@@ -3486,7 +3793,8 @@ export default function VisorMapeoPCB({
       imagenCaraB: '',
       imagenEsquema: '',
       componentes: [],
-      rutasRedes: {}
+      rutasRedes: {},
+      secuencias: []
     };
 
     sectoresActualizados[nuevoNombreSector] = destino;
@@ -3499,6 +3807,7 @@ export default function VisorMapeoPCB({
     setImgEsquemaUrl(destino.imagenEsquema || '');
     setComponentes(Array.isArray(destino.componentes) ? destino.componentes : []);
     setRutasRedes(destino.rutasRedes || {});
+    setSecuencias(Array.isArray(destino.secuencias) ? destino.secuencias : []);
     setHistorialComps([]);
     setFuturoComps([]);
     if (caraObjetivo) {
@@ -3877,6 +4186,38 @@ export default function VisorMapeoPCB({
               >
                 🔗 Hilos: {modoHilos === 'activo' ? 'Activa' : (modoHilos === 'todos' ? 'Todas' : 'Off')}
               </button>
+              {activeNetName && esRedPropagable(activeNetName) && (
+                <button
+                  type="button"
+                  onClick={() => (reproduccionActiva?.modo === 'red' ? setReproduccionActiva(null) : iniciarAnimacionRedActiva())}
+                  style={{
+                    ...styles.imgBtn,
+                    backgroundColor: reproduccionActiva?.modo === 'red' ? 'rgba(16, 185, 129, 0.25)' : '#1f2937',
+                    borderColor: reproduccionActiva?.modo === 'red' ? '#10b981' : '#374151',
+                    color: reproduccionActiva?.modo === 'red' ? '#34d399' : '#e5e7eb',
+                    fontWeight: 'bold'
+                  }}
+                  title="Animar el recorrido secuencial de los pads de esta línea"
+                >
+                  {reproduccionActiva?.modo === 'red' ? '⏹ Detener' : '▶ Animar'}
+                </button>
+              )}
+              {secuencias.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPanelSecuenciasAbierto(prev => !prev)}
+                  style={{
+                    ...styles.imgBtn,
+                    backgroundColor: panelSecuenciasAbierto ? 'rgba(245, 158, 11, 0.22)' : '#1f2937',
+                    borderColor: panelSecuenciasAbierto ? '#f59e0b' : '#374151',
+                    color: panelSecuenciasAbierto ? '#fbbf24' : '#e5e7eb',
+                    fontWeight: 'bold'
+                  }}
+                  title="Ver secuencias animadas de funcionamiento de este sector"
+                >
+                  🎬 Secuencias ({secuencias.length})
+                </button>
+              )}
               {Boolean(imgEsquemaUrl) && (
                 <button
                   type="button"
@@ -4496,6 +4837,29 @@ export default function VisorMapeoPCB({
             </label>
           </div>
 
+          {/* Botón Secuencias: completo en Estudio; solo lectura discreto en Diagnóstico si ya existen secuencias */}
+          {(puedeEditarMapa || secuencias.length > 0) && (
+            <>
+              <div style={styles.divider} />
+              <button
+                type="button"
+                onClick={() => setPanelSecuenciasAbierto(prev => !prev)}
+                style={{
+                  ...styles.imgBtn,
+                  backgroundColor: panelSecuenciasAbierto ? 'rgba(245, 158, 11, 0.22)' : '#1f2937',
+                  borderColor: panelSecuenciasAbierto ? '#f59e0b' : '#374151',
+                  color: panelSecuenciasAbierto ? '#fbbf24' : '#e5e7eb',
+                  fontWeight: 'bold'
+                }}
+                title={puedeEditarMapa
+                  ? 'Crear secuencias multi-red, animar flujo paso a paso y exportar video WebM'
+                  : 'Reproducir secuencias guardadas de este sector'}
+              >
+                🎬 Secuencias {secuencias.length > 0 ? `(${secuencias.length})` : ''}
+              </button>
+            </>
+          )}
+
           {/* Popover de Matriz (solo en Modo Mapeo) */}
           {puedeEditarMapa && (
             <>
@@ -4672,6 +5036,41 @@ export default function VisorMapeoPCB({
                     ↺ Reset Codos
                   </button>
                 )}
+
+                {/* Botón Invertir Sentido de Flujo */}
+                <button
+                  type="button"
+                  onClick={invertirSentidoRedActiva}
+                  style={{
+                    ...styles.imgBtn,
+                    padding: '2px 7px',
+                    fontSize: '0.66rem',
+                    color: configRutaRedActiva.sentido === -1 ? '#f472b6' : '#38bdf8',
+                    borderColor: configRutaRedActiva.sentido === -1 ? 'rgba(244, 114, 182, 0.5)' : 'rgba(56, 189, 248, 0.45)',
+                    backgroundColor: configRutaRedActiva.sentido === -1 ? 'rgba(244, 114, 182, 0.15)' : 'rgba(56, 189, 248, 0.12)'
+                  }}
+                  title="Invertir la dirección/sentido en que circulan las rayitas de flujo en esta pista"
+                >
+                  ⇄ {configRutaRedActiva.sentido === -1 ? 'Flujo ←' : 'Flujo →'}
+                </button>
+
+                {/* Botón Animar Flujo de esta Red */}
+                <button
+                  type="button"
+                  onClick={() => (reproduccionActiva?.modo === 'red' ? setReproduccionActiva(null) : iniciarAnimacionRedActiva())}
+                  style={{
+                    ...styles.imgBtn,
+                    padding: '2px 7px',
+                    fontSize: '0.66rem',
+                    fontWeight: 'bold',
+                    color: reproduccionActiva?.modo === 'red' ? '#042f2e' : '#a7f3d0',
+                    borderColor: '#10b981',
+                    backgroundColor: reproduccionActiva?.modo === 'red' ? '#34d399' : 'rgba(16, 185, 129, 0.15)'
+                  }}
+                  title="Animar el recorrido secuencial de los pads de esta red"
+                >
+                  {reproduccionActiva?.modo === 'red' ? '⏹ Detener' : '▶ Animar'}
+                </button>
               </>
             )}
           </div>
@@ -4727,17 +5126,334 @@ export default function VisorMapeoPCB({
                   <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '0.76rem', color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: '5px' }}>
                     <li><strong>Ctrl + D:</strong> Duplica el componente seleccionado como <strong>molde limpio</strong> (mismo tamaño/forma, red nueva) en la posición del cursor.</li>
                     <li><strong>Ctrl + Shift + D:</strong> Duplica el componente heredando la <strong>misma red y valores sanos</strong> (ideal para seguir continuidad) en la posición del cursor.</li>
+                    <li><strong>Ctrl + Alt + D / Ctrl + Alt + Shift + D:</strong> Duplica bloqueando estrictamente el eje <strong>Horizontal o Vertical</strong> respecto al original.</li>
                     <li><strong>R:</strong> Rota el componente seleccionado 90° (Estudio).</li>
                     <li><strong>Clic derecho / ✕ en tramo:</strong> Elimina solo esa línea de la red activa.</li>
+                    <li><strong>⇄ Flujo / ▶ Animar:</strong> Invierte el sentido de las rayitas o anima el recorrido paso a paso.</li>
+                    <li><strong>🎬 Secuencias / 🎥 Video:</strong> Crea recorridos multi-red (entrada/salida de ICs) y exporta video WebM desde 🛠️ Estudio; reprodúcelos en 🔍 Consulta.</li>
                     <li><strong>Alt + Arrastrar / Doble clic en tramo:</strong> Crea un puente ortogonal local.</li>
                     <li><strong>Ctrl + Z / Ctrl + Y:</strong> Deshacer / Rehacer (componentes, pistas y duplicados).</li>
                     <li><strong>Ctrl + S:</strong> Guardar Boardview manualmente.</li>
                     <li><strong>← / →:</strong> Navegar pads en Medir en Orden.</li>
                     <li><strong>Shift (al dibujar):</strong> Alinea pines rectos.</li>
-                    <li><strong>Esc:</strong> Sale de Unir Pistas, estampado, medición guiada, ayuda o dibujo.</li>
+                    <li><strong>Esc:</strong> Sale de Unir Pistas, estampado, medición guiada, ayuda o deselecciona en Consulta.</li>
                   </ul>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* BARRA FLOTANTE DE REPRODUCCIÓN SECUENCIAL (Estudio, Consulta y Diagnóstico) */}
+          {reproduccionActiva && (
+            <div
+              className="interactive-handle"
+              onMouseDown={(e) => e.stopPropagation()}
+              style={{
+                position: 'absolute',
+                bottom: '18px',
+                left: '50%',
+                transform: 'translateX(-50%)',
+                zIndex: 65,
+                backgroundColor: 'rgba(9, 13, 22, 0.94)',
+                border: '1.5px solid #38bdf8',
+                borderRadius: '999px',
+                padding: '6px 14px',
+                boxShadow: '0 10px 28px rgba(0,0,0,0.7)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '10px',
+                fontSize: '0.73rem',
+                color: '#f8fafc',
+                flexWrap: 'wrap',
+                maxWidth: '92%'
+              }}
+            >
+              <strong style={{ color: '#38bdf8' }}>
+                {reproduccionActiva.enPuente && reproduccionActiva.compPuenteNombre
+                  ? `⚡ Cruza ${reproduccionActiva.compPuenteNombre}`
+                  : `Paso ${reproduccionActiva.pasoIdx + 1}/${reproduccionActiva.pasos.length}: ${reproduccionActiva.pasos[reproduccionActiva.pasoIdx]?.netName || ''}`}
+              </strong>
+              {reproduccionActiva.pasos[reproduccionActiva.pasoIdx]?.etiqueta && !reproduccionActiva.enPuente && (
+                <span style={{ color: '#cbd5e1', fontSize: '0.7rem' }}>
+                  — {reproduccionActiva.pasos[reproduccionActiva.pasoIdx].etiqueta}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setReproduccionActiva(prev => prev ? { ...prev, pausado: !prev.pausado } : null)}
+                style={{ background: '#0284c7', color: '#fff', border: 'none', borderRadius: '6px', padding: '3px 8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.68rem' }}
+              >
+                {reproduccionActiva.pausado ? '▶ Reanudar' : '⏸ Pausa'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setReproduccionActiva(prev => {
+                  if (!prev) return null;
+                  const nextVel = prev.velocidad === 1 ? 1.5 : (prev.velocidad === 1.5 ? 0.5 : 1);
+                  return { ...prev, velocidad: nextVel };
+                })}
+                style={{ background: '#1e293b', color: '#e2e8f0', border: '1px solid #334155', borderRadius: '6px', padding: '3px 7px', cursor: 'pointer', fontSize: '0.68rem' }}
+                title="Cambiar velocidad de animación"
+              >
+                {reproduccionActiva.velocidad}x
+              </button>
+              <button
+                type="button"
+                onClick={() => setReproduccionActiva(prev => prev ? { ...prev, loop: !prev.loop } : null)}
+                style={{
+                  background: reproduccionActiva.loop ? 'rgba(16, 185, 129, 0.2)' : '#1e293b',
+                  color: reproduccionActiva.loop ? '#34d399' : '#94a3b8',
+                  border: '1px solid #334155',
+                  borderRadius: '6px',
+                  padding: '3px 7px',
+                  cursor: 'pointer',
+                  fontSize: '0.68rem'
+                }}
+                title="Alternar bucle infinito"
+              >
+                🔁
+              </button>
+              {puedeEditarMapa && (
+                <button
+                  type="button"
+                  disabled={exportandoVideoProgreso !== null}
+                  onClick={() => lanzarExportacionVideo(reproduccionActiva.nombreTitulo, reproduccionActiva.pasos)}
+                  style={{
+                    background: exportandoVideoProgreso !== null ? '#92400e' : '#7c3aed',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: '6px',
+                    padding: '3px 8px',
+                    cursor: exportandoVideoProgreso !== null ? 'wait' : 'pointer',
+                    fontWeight: 'bold',
+                    fontSize: '0.68rem'
+                  }}
+                  title="Exportar esta secuencia animada como video .webm (100% en tu navegador)"
+                >
+                  {exportandoVideoProgreso !== null ? `⏳ ${exportandoVideoProgreso}%` : '🎥 Video'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setReproduccionActiva(null)}
+                style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: '6px', padding: '3px 7px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.68rem' }}
+                title="Detener animación"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {/* PANEL DE SECUENCIAS MULTI-RED (Edición + Video solo en Estudio; Solo Lectura en Consulta y Diagnóstico) */}
+          {panelSecuenciasAbierto && (
+            <div
+              className="interactive-handle"
+              onMouseDown={(e) => e.stopPropagation()}
+              style={{
+                position: 'absolute',
+                top: '14px',
+                right: '14px',
+                zIndex: 70,
+                width: '340px',
+                maxHeight: '80vh',
+                overflowY: 'auto',
+                backgroundColor: '#0f172a',
+                border: '1.5px solid #f59e0b',
+                borderRadius: '12px',
+                padding: '14px',
+                color: '#e5e7eb',
+                boxShadow: '0 16px 40px rgba(0,0,0,0.8)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px'
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #1e293b', paddingBottom: '8px' }}>
+                <strong style={{ color: '#fbbf24', fontSize: '0.82rem' }}>🎬 Secuencias de Funcionamiento ({sectorPlaca})</strong>
+                <button type="button" onClick={() => setPanelSecuenciasAbierto(false)} style={{ background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer', fontWeight: 'bold' }}>✕</button>
+              </div>
+
+              {secuencias.length === 0 ? (
+                <div style={{ fontSize: '0.74rem', color: '#94a3b8', background: '#111827', padding: '10px', borderRadius: '8px' }}>
+                  No hay secuencias guardadas en este sector todavía.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  {secuencias.map(seq => (
+                    <div key={seq.id} style={{ background: '#111827', border: '1px solid #1f2937', borderRadius: '8px', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                        <strong style={{ fontSize: '0.76rem', color: '#38bdf8' }}>{seq.nombre}</strong>
+                        <span style={{ fontSize: '0.66rem', color: '#94a3b8' }}>{(seq.pasos || []).length} pasos</span>
+                      </div>
+                      <div style={{ fontSize: '0.66rem', color: '#cbd5e1' }}>
+                        {(seq.pasos || []).map(p => p.netName).join(' → ')}
+                      </div>
+                      <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginTop: '2px' }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            iniciarReproduccionPasos({
+                              modo: 'secuencia',
+                              secuenciaId: seq.id,
+                              nombreTitulo: seq.nombre,
+                              pasos: seq.pasos || []
+                            });
+                            setPanelSecuenciasAbierto(false);
+                          }}
+                          style={{ background: '#059669', color: '#fff', border: 'none', borderRadius: '5px', padding: '3px 8px', fontSize: '0.68rem', fontWeight: 'bold', cursor: 'pointer' }}
+                        >
+                          ▶ Reproducir
+                        </button>
+                        {puedeEditarMapa && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={exportandoVideoProgreso !== null}
+                              onClick={() => lanzarExportacionVideo(seq.nombre, seq.pasos || [])}
+                              style={{ background: '#7c3aed', color: '#fff', border: 'none', borderRadius: '5px', padding: '3px 8px', fontSize: '0.68rem', fontWeight: 'bold', cursor: 'pointer' }}
+                              title="Exportar video .webm (exclusivo de Estudio)"
+                            >
+                              {exportandoVideoProgreso !== null ? `⏳ ${exportandoVideoProgreso}%` : '🎥 Video'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSecuenciaEditandoId(seq.id);
+                                setSecuenciaDraftNombre(seq.nombre || '');
+                                setSecuenciaDraftPasos(Array.isArray(seq.pasos) ? seq.pasos : []);
+                              }}
+                              style={{ background: '#1e293b', color: '#cbd5e1', border: '1px solid #334155', borderRadius: '5px', padding: '3px 7px', fontSize: '0.66rem', cursor: 'pointer' }}
+                            >
+                              ✏️
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                guardarSnapshotHistorial();
+                                setSecuencias(prev => prev.filter(s => s.id !== seq.id));
+                              }}
+                              style={{ background: 'rgba(220,38,38,0.2)', color: '#f87171', border: '1px solid rgba(220,38,38,0.4)', borderRadius: '5px', padding: '3px 7px', fontSize: '0.66rem', cursor: 'pointer' }}
+                            >
+                              🗑️
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Creador / Editor de Secuencias (EXCLUSIVO DE MODO ESTUDIO) */}
+              {puedeEditarMapa && (
+                <div style={{ borderTop: '1px solid #1e293b', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                  <strong style={{ fontSize: '0.74rem', color: '#34d399' }}>
+                    {secuenciaEditandoId ? '✏️ Editando Secuencia' : '➕ Nueva Secuencia Multi-Red'}
+                  </strong>
+                  <input
+                    type="text"
+                    placeholder="Ej: Ruta de Carga VBUS → OVP → VSYS"
+                    value={secuenciaDraftNombre}
+                    onChange={(e) => setSecuenciaDraftNombre(e.target.value)}
+                    style={{ background: '#090d16', color: '#f8fafc', border: '1px solid #334155', borderRadius: '6px', padding: '5px 8px', fontSize: '0.73rem' }}
+                  />
+                  <div style={{ display: 'flex', gap: '5px' }}>
+                    <select
+                      defaultValue=""
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) return;
+                        setSecuenciaDraftPasos(prev => [...prev, { netName: val, sentido: 1, etiqueta: '' }]);
+                        e.target.value = '';
+                      }}
+                      style={{ flex: 1, background: '#090d16', color: '#f8fafc', border: '1px solid #334155', borderRadius: '6px', padding: '4px 6px', fontSize: '0.71rem' }}
+                    >
+                      <option value="">+ Agregar red del sector...</option>
+                      {redesDisponiblesSector.map(r => (
+                        <option key={r.netNorm} value={r.netName}>{r.netName} ({r.count} pads)</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {secuenciaDraftPasos.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '150px', overflowY: 'auto' }}>
+                      {secuenciaDraftPasos.map((paso, idx) => (
+                        <div key={`${paso.netName}_${idx}`} style={{ display: 'flex', alignItems: 'center', gap: '4px', background: '#1e293b', padding: '4px 6px', borderRadius: '6px', fontSize: '0.68rem' }}>
+                          <span style={{ color: '#38bdf8', fontWeight: 'bold' }}>{idx + 1}.</span>
+                          <span style={{ color: '#f8fafc', fontWeight: 'bold', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{paso.netName}</span>
+                          <input
+                            type="text"
+                            placeholder="Nota (opcional)"
+                            value={paso.etiqueta || ''}
+                            onChange={(e) => {
+                              const txt = e.target.value;
+                              setSecuenciaDraftPasos(prev => prev.map((p, i) => i === idx ? { ...p, etiqueta: txt } : p));
+                            }}
+                            style={{ width: '90px', background: '#090d16', color: '#e2e8f0', border: '1px solid #334155', borderRadius: '4px', padding: '2px 4px', fontSize: '0.65rem' }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setSecuenciaDraftPasos(prev => prev.map((p, i) => i === idx ? { ...p, sentido: p.sentido === -1 ? 1 : -1 } : p))}
+                            style={{ background: '#0f172a', color: '#38bdf8', border: '1px solid #334155', borderRadius: '4px', padding: '2px 5px', cursor: 'pointer', fontSize: '0.65rem' }}
+                            title="Cambiar sentido"
+                          >
+                            {paso.sentido === -1 ? '←' : '→'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSecuenciaDraftPasos(prev => prev.filter((_, i) => i !== idx))}
+                            style={{ background: 'none', color: '#f87171', border: 'none', cursor: 'pointer', fontWeight: 'bold' }}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <button
+                      type="button"
+                      disabled={!secuenciaDraftNombre.trim() || secuenciaDraftPasos.length === 0}
+                      onClick={() => {
+                        const nombreLimpio = secuenciaDraftNombre.trim();
+                        if (!nombreLimpio || secuenciaDraftPasos.length === 0) return;
+                        if (secuenciaEditandoId) {
+                          setSecuencias(prev => prev.map(s => s.id === secuenciaEditandoId ? { ...s, nombre: nombreLimpio, pasos: secuenciaDraftPasos } : s));
+                        } else {
+                          setSecuencias(prev => [...prev, { id: `seq_${Date.now()}`, nombre: nombreLimpio, pasos: secuenciaDraftPasos }]);
+                        }
+                        setSecuenciaEditandoId(null);
+                        setSecuenciaDraftNombre('');
+                        setSecuenciaDraftPasos([]);
+                        setAvisoHudInline({ tipo: 'exito', texto: `🎬 Secuencia "${nombreLimpio}" guardada en el sector. Pulsa Guardar Boardview para subir a la nube.` });
+                      }}
+                      style={{
+                        flex: 1,
+                        background: (!secuenciaDraftNombre.trim() || secuenciaDraftPasos.length === 0) ? '#1f2937' : '#10b981',
+                        color: (!secuenciaDraftNombre.trim() || secuenciaDraftPasos.length === 0) ? '#6b7280' : '#fff',
+                        border: 'none',
+                        borderRadius: '6px',
+                        padding: '6px',
+                        fontWeight: 'bold',
+                        fontSize: '0.72rem',
+                        cursor: (!secuenciaDraftNombre.trim() || secuenciaDraftPasos.length === 0) ? 'not-allowed' : 'pointer'
+                      }}
+                    >
+                      {secuenciaEditandoId ? '💾 Actualizar Secuencia' : '💾 Guardar Secuencia'}
+                    </button>
+                    {secuenciaEditandoId && (
+                      <button
+                        type="button"
+                        onClick={() => { setSecuenciaEditandoId(null); setSecuenciaDraftNombre(''); setSecuenciaDraftPasos([]); }}
+                        style={{ background: '#334155', color: '#e2e8f0', border: 'none', borderRadius: '6px', padding: '6px 10px', fontSize: '0.72rem', cursor: 'pointer' }}
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -5482,6 +6198,7 @@ export default function VisorMapeoPCB({
                 capaRender="pistas"
                 modoConectarPistas={modoConectarPistas}
                 padOrigenConexion={padOrigenConexion}
+                reproduccionActiva={reproduccionActiva && !reproduccionActiva.enPuente ? reproduccionActiva : null}
                 getCanvasCoords={getCanvasCoords}
                 onActualizarRutaArista={actualizarRutaArista}
                 onEliminarArista={eliminarAristaRed}
@@ -5531,6 +6248,22 @@ export default function VisorMapeoPCB({
                         strokeWidth="1"
                         vectorEffect="non-scaling-stroke"
                         style={{ cursor: tool === 'select' ? 'move' : 'default' }}
+                      />
+                    )}
+
+                    {/* Destello dorado cuando la animación secuencial cruza este componente puente hacia otra red */}
+                    {reproduccionActiva?.enPuente && reproduccionActiva?.compPuenteId === comp.id && (
+                      <rect
+                        x={comp.x - 4}
+                        y={comp.y - 4}
+                        width={comp.w + 8}
+                        height={comp.h + 8}
+                        rx="4"
+                        fill="rgba(251, 191, 36, 0.3)"
+                        stroke="#fbbf24"
+                        strokeWidth="2.5"
+                        vectorEffect="non-scaling-stroke"
+                        style={{ pointerEvents: 'none' }}
                       />
                     )}
 

@@ -3888,15 +3888,17 @@ export default function AppDiagnostico() {
                             atajos: [
                               'Ctrl + D: Duplicar componente seleccionado como molde limpio (mismo tamaño/forma, red nueva) en la posición del cursor.',
                               'Ctrl + Shift + D: Duplicar componente heredando la misma red y valores sanos (ideal para seguir continuidad) en la posición del cursor.',
+                              'Ctrl + Alt + D / Ctrl + Alt + Shift + D: Duplicar bloqueando estrictamente el eje Horizontal o Vertical.',
                               'R: Rotar componente 90° (Estudio).',
                               'Clic derecho / ✕ en tramo: Eliminar solo esa pista de la red activa (sin borrar pads ni mediciones).',
+                              '⇄ Flujo / ▶ Animar / 🎬 Secuencias: Invertir sentido de flujo, animar pads secuencialmente y exportar video WebM (video exclusivo de Estudio; reproducción en Consulta).',
                               'Alt + Arrastrar / Doble clic en tramo: Crear puente ortogonal para esquivar pads.',
                               'Ctrl + Z / Ctrl + Y: Deshacer / Rehacer (incluye componentes, pistas y duplicados).',
                               'Ctrl + S: Guardar Boardview manualmente.',
                               '← / →: Navegar pads en Medir en Orden.',
                               'Enter (en Medición Actual): Guarda (convierte , en .) y avanza.',
                               'Shift (al dibujar): Alinea pines rectos.',
-                              'Esc: Salir de Unir Pistas, estampado, medición guiada o dibujo.'
+                              'Esc: Salir de Unir Pistas, estampado, medición guiada o deseleccionar en Consulta.'
                             ]
                           }
                         };

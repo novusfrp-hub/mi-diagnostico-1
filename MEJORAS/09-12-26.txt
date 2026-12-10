@@ -1,0 +1,8 @@
+09-12-26
+función de cotrol d con alc¿guna tecla permita copiar bloqueando el eje horix¿zontal o vertical 
+
+poder cambiar la dirección o sentido de de las rayitas que indican el camino de las líneas 
+
+implementar animación secuencial de los pads que comparten una misma linea para simular como funciona una linea al entrar o salir de un ic o que pasa cuando una linea entra a un pin con un nomnr¿bre de linea pero en su otro pad o terminal cambia aotro nombre 
+
+poder exportar un video de la animación de la o las secuencias de las líneas 

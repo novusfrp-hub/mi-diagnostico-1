@@ -12,7 +12,7 @@ import { normalizarNetName, esRedPropagable } from '../utils/boardviewNetUtils';
 const UMBRAL_SNAP = 6;
 const COLOR_RIEL_EXTERIOR = '#05070d';
 const COLOR_PISTA_ACTIVA = '#00e5ff';
-const COLOR_PULSO_ACTIVO = '#ff1744'; // Rojo carmesí de alto contraste complementario sobre cian
+const COLOR_PULSO_ACTIVO = '#ffffff'; // Blanco nítido de alto contraste sobre cualquier color de red
 
 // Sincronización ligera a nivel de módulo para compartir el drag temporal entre la capa 'pistas' y 'controles'
 // a 60 FPS sin re-renderizar todo VisorMapeoPCB.
@@ -38,20 +38,22 @@ export function crearEdgeKey(padKeyA, padKeyB) {
  */
 export function normalizarConfigRutaNet(rawConfig) {
   if (!rawConfig || typeof rawConfig !== 'object') {
-    return { modo: 'secuencial', aristas: null, nodos: {} };
+    return { modo: 'secuencial', aristas: null, nodos: {}, sentido: 1 };
   }
-  if ('_modo' in rawConfig || '_aristas' in rawConfig || '_nodos' in rawConfig) {
+  if ('_modo' in rawConfig || '_aristas' in rawConfig || '_nodos' in rawConfig || '_sentido' in rawConfig) {
     return {
       modo: rawConfig._modo || 'secuencial',
       aristas: Array.isArray(rawConfig._aristas) ? rawConfig._aristas : null,
-      nodos: (rawConfig._nodos && typeof rawConfig._nodos === 'object') ? rawConfig._nodos : {}
+      nodos: (rawConfig._nodos && typeof rawConfig._nodos === 'object') ? rawConfig._nodos : {},
+      sentido: rawConfig._sentido === -1 ? -1 : 1
     };
   }
   // Formato antiguo (legacy): objeto directo edgeKey -> nodos[]
   return {
     modo: 'mst',
     aristas: null,
-    nodos: rawConfig
+    nodos: rawConfig,
+    sentido: 1
   };
 }
 
@@ -70,7 +72,7 @@ export function construirCadenaSecuencial(pads) {
     const edgeKey = `${pIni.padKey}__${pFin.padKey}`;
     if (vistos.has(edgeKey)) continue;
     vistos.add(edgeKey);
-    aristas.push({ edgeKey, pIni, pFin });
+    aristas.push({ edgeKey, pIni, pFin, invertidaVisual: pIni.padKey !== u.padKey });
   }
   return aristas;
 }
@@ -104,7 +106,7 @@ export function construirAristasManuales(pads, edgeKeysGuardados) {
     const edgeKey = `${pIni.padKey}__${pFin.padKey}`;
     if (vistos.has(edgeKey)) return;
     vistos.add(edgeKey);
-    aristas.push({ edgeKey, pIni, pFin });
+    aristas.push({ edgeKey, pIni, pFin, invertidaVisual: pIni.padKey !== padA.padKey });
   });
   return aristas;
 }
@@ -142,7 +144,8 @@ export function construirMstPrim(pads) {
     aristas.push({
       edgeKey: `${pIni.padKey}__${pFin.padKey}`,
       pIni,
-      pFin
+      pFin,
+      invertidaVisual: pIni.padKey !== mejorU.padKey
     });
     conectados.push(vElegido);
   }
@@ -168,7 +171,7 @@ export function resolverAristasRed(pads, rawConfig) {
  * Genera nodos intermedios estrictamente ortogonales (0° / 90°) por defecto
  * cuando la arista no tiene nodos manuales guardados.
  */
-function generarNodosOrtogonalesAuto(pIni, pFin) {
+export function generarNodosOrtogonalesAuto(pIni, pFin) {
   const x1 = Math.round(pIni.x);
   const y1 = Math.round(pIni.y);
   const x2 = Math.round(pFin.x);
@@ -394,7 +397,7 @@ function simplificarNodosOrtogonales(pIni, nodos, pFin) {
 /**
  * Genera una ruta SVG ortogonal con chaflán de 45° en cada vértice interior.
  */
-function construirPathPcbChaflan(vertices, chaflan = 9) {
+export function construirPathPcbChaflan(vertices, chaflan = 9) {
   if (!vertices || vertices.length < 2) return '';
   const v0 = vertices[0];
   if (vertices.length === 2) {
@@ -445,6 +448,7 @@ export default function BoardviewRatsnest({
   capaRender = 'ambas', // 'pistas' | 'controles' | 'ambas'
   modoConectarPistas = false,
   padOrigenConexion = null,
+  reproduccionActiva = null,
   getCanvasCoords = null,
   onActualizarRutaArista = null,
   onEliminarArista = null,
@@ -537,19 +541,30 @@ export default function BoardviewRatsnest({
         const vertices = [arista.pIni, ...nodos, arista.pFin];
         const pathD = construirPathPcbChaflan(vertices, 9);
 
+        // Vértices orientados en el sentido real del recorrido topológico + _sentido de la red
+        const invertirPorTopologia = Boolean(arista.invertidaVisual);
+        const invertirPorSentido = configNet.sentido === -1;
+        const invertirFlujo = invertirPorTopologia !== invertirPorSentido;
+        const verticesFlujo = invertirFlujo ? [...vertices].reverse() : vertices;
+        const pathFlujoD = invertirFlujo ? construirPathPcbChaflan(verticesFlujo, 9) : pathD;
+
         return {
           ...arista,
           nodos,
           vertices,
           pathD,
+          pathFlujoD,
           tieneManual: Array.isArray(nodosGuardados)
         };
       });
 
+      const aristasOrdenadas = configNet.sentido === -1 ? [...aristasProcesadas].reverse() : aristasProcesadas;
+
       resultado.push({
         ...grupo,
         modoTopologia: configNet.modo,
-        aristas: aristasProcesadas
+        sentido: configNet.sentido,
+        aristas: aristasOrdenadas
       });
     });
 
@@ -663,65 +678,116 @@ export default function BoardviewRatsnest({
       )}
 
       {rutas.map(ruta => {
-        const strokeColor = ruta.esActiva ? COLOR_PISTA_ACTIVA : ruta.color;
+        const strokeColor = ruta.color || COLOR_PISTA_ACTIVA;
         const opacity = ruta.esActiva ? 1 : (modoHilos === 'todos' ? 0.62 : 0.85);
+        const esEnReproduccion = Boolean(
+          reproduccionActiva &&
+          reproduccionActiva.netNorm === ruta.netNorm
+        );
+        const totalAristas = ruta.aristas.length || 1;
+        const progresoGlobal = esEnReproduccion ? Math.max(0, Math.min(1, reproduccionActiva.progreso || 0)) : 0;
 
         return (
           <g key={ruta.netNorm} opacity={opacity}>
-            {mostrarPistas && ruta.aristas.map(arista => (
-              <g key={`trace_${arista.edgeKey}`}>
-                {/* 1. Rieles negros exteriores de aislamiento sobre cualquier placa (verde, negra, azul o blindaje) */}
-                <path
-                  d={arista.pathD}
-                  fill="none"
-                  stroke={COLOR_RIEL_EXTERIOR}
-                  strokeWidth={ruta.esActiva ? 5.2 : 3.4}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  vectorEffect="non-scaling-stroke"
-                  opacity={ruta.esActiva ? 0.92 : 0.72}
-                />
+            {mostrarPistas && ruta.aristas.map((arista, aristaIdx) => {
+              const segStart = aristaIdx / totalAristas;
+              const segEnd = (aristaIdx + 1) / totalAristas;
+              const segProg = esEnReproduccion
+                ? Math.max(0, Math.min(1, (progresoGlobal - segStart) / (segEnd - segStart)))
+                : 0;
 
-                {/* 2. Cuerpo continuo de la pista (Cian firme al 100% para la red activa) */}
-                <path
-                  d={arista.pathD}
-                  fill="none"
-                  stroke={strokeColor}
-                  strokeWidth={ruta.esActiva ? 3.0 : 1.7}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  vectorEffect="non-scaling-stroke"
-                />
-
-                {/* 3. Cuadraditos / bloques rectangulares rojos viajeros de alto contraste */}
-                {ruta.esActiva && (
+              return (
+                <g key={`trace_${arista.edgeKey}`}>
+                  {/* 1. Rieles negros exteriores de aislamiento sobre cualquier placa (verde, negra, azul o blindaje) */}
                   <path
                     d={arista.pathD}
                     fill="none"
-                    stroke={COLOR_PULSO_ACTIVO}
-                    strokeWidth={2.0}
-                    strokeLinecap="butt"
+                    stroke={COLOR_RIEL_EXTERIOR}
+                    strokeWidth={ruta.esActiva ? 5.4 : 3.4}
+                    strokeLinecap="round"
                     strokeLinejoin="round"
                     vectorEffect="non-scaling-stroke"
-                    className="pcb-trace-active-flow"
+                    opacity={ruta.esActiva ? 0.94 : 0.72}
                   />
-                )}
-              </g>
-            ))}
+
+                  {/* 2. Cuerpo continuo de la pista con el color real de su red/categoría */}
+                  <path
+                    d={arista.pathD}
+                    fill="none"
+                    stroke={strokeColor}
+                    strokeWidth={ruta.esActiva ? 3.1 : 1.7}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+
+                  {/* 3. Flujo viajero blanco de alto contraste en el sentido configurado */}
+                  {ruta.esActiva && !esEnReproduccion && (
+                    <path
+                      d={arista.pathFlujoD}
+                      fill="none"
+                      stroke={COLOR_PULSO_ACTIVO}
+                      strokeWidth={2.0}
+                      strokeLinecap="butt"
+                      strokeLinejoin="round"
+                      vectorEffect="non-scaling-stroke"
+                      className="pcb-trace-active-flow"
+                    />
+                  )}
+
+                  {/* 4. Superposición progresiva durante Animación Secuencial (pathLength=100 ultraligero) */}
+                  {esEnReproduccion && segProg > 0 && (
+                    <path
+                      d={arista.pathFlujoD}
+                      fill="none"
+                      stroke="#ffffff"
+                      strokeWidth={3.6}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      pathLength="100"
+                      strokeDasharray="100"
+                      strokeDashoffset={100 - segProg * 100}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  )}
+                </g>
+              );
+            })}
 
             {/* Nodos de anclaje en el centro exacto de cada pad unido */}
-            {mostrarPistas && ruta.puntos.map((pt, idx) => (
-              <circle
-                key={`${ruta.netNorm}_${pt.compId}_${pt.padId}_${idx}`}
-                cx={pt.x}
-                cy={pt.y}
-                r={ruta.esActiva ? 2.8 : 2}
-                fill={strokeColor}
-                stroke={COLOR_RIEL_EXTERIOR}
-                strokeWidth="1.0"
-                vectorEffect="non-scaling-stroke"
-              />
-            ))}
+            {mostrarPistas && ruta.puntos.map((pt, idx) => {
+              const totalPts = ruta.puntos.length || 1;
+              const umbralPt = totalPts > 1 ? idx / (totalPts - 1) : 0;
+              const padAlcanzado = esEnReproduccion && (
+                ruta.sentido === -1
+                  ? progresoGlobal >= (1 - umbralPt) - 0.04
+                  : progresoGlobal >= umbralPt - 0.04
+              );
+              return (
+                <g key={`${ruta.netNorm}_${pt.compId}_${pt.padId}_${idx}`}>
+                  {padAlcanzado && (
+                    <circle
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={Math.max(pt.w || 10, pt.h || 10) * 0.7 + 4}
+                      fill="none"
+                      stroke="#ffffff"
+                      strokeWidth="2"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  )}
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={ruta.esActiva ? 2.8 : 2}
+                    fill={padAlcanzado ? '#ffffff' : strokeColor}
+                    stroke={COLOR_RIEL_EXTERIOR}
+                    strokeWidth="1.0"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </g>
+              );
+            })}
 
             {/* Insignias numeradas de orden (1, 2, 3...) y anillo origen en Modo Estudio */}
             {mostrarControles && ruta.esActiva && (ruta.modoTopologia === 'secuencial' || modoConectarPistas) && ruta.puntos.map((pt, idx) => {
