@@ -3880,16 +3880,23 @@ export default function AppDiagnostico() {
                             titulo: '🗺️ Boardview Pro (PCB)',
                             pasos: [
                               'Elige un sector y entra en 🔍 Consulta (plano limpio estilo Borneo), 🩺 Diagnóstico (medir placa cliente) o 🛠️ Estudio (dibujar SMD, Peine FPC, Bandeja FPC y guardar).',
-                              'En Diagnóstico y Estudio tienes el Mini Visor del Multímetro en la esquina superior izquierda con botón directo Conectar / USB ON.',
-                              'Activa 🔗 Hilos para ver las rutas estilo Borneo sin gastar espacio en la base de datos.'
+                              'En 🛠️ Estudio, selecciona cualquier red para elegir su trazado: 🔢 1→N (respeta el orden en que dibujaste los puntos), ⚡ Auto (cercanía) o ✏️ Manual.',
+                              'Usa 🔗 Unir Pistas para conectar puntos en cadena haciendo clic (clic en el mismo pad abre otra rama en "T"), ✕ o clic derecho sobre un tramo para eliminar solo esa línea, y 🧹 Limpiar Pistas para rehacer la red desde cero.',
+                              'Arrastra cualquier tramo recto para deslizarlo en paralelo sin tapar otros pads; usa Alt+Arrastrar o doble clic en un tramo largo para crear un puente ortogonal.',
+                              'En Diagnóstico y Estudio tienes el Mini Visor del Multímetro en la esquina superior izquierda con botón directo Conectar / USB ON.'
                             ],
                             atajos: [
+                              'Ctrl + D: Duplicar componente seleccionado como molde limpio (mismo tamaño/forma, red nueva) en la posición del cursor.',
+                              'Ctrl + Shift + D: Duplicar componente heredando la misma red y valores sanos (ideal para seguir continuidad) en la posición del cursor.',
                               'R: Rotar componente 90° (Estudio).',
+                              'Clic derecho / ✕ en tramo: Eliminar solo esa pista de la red activa (sin borrar pads ni mediciones).',
+                              'Alt + Arrastrar / Doble clic en tramo: Crear puente ortogonal para esquivar pads.',
+                              'Ctrl + Z / Ctrl + Y: Deshacer / Rehacer (incluye componentes, pistas y duplicados).',
+                              'Ctrl + S: Guardar Boardview manualmente.',
                               '← / →: Navegar pads en Medir en Orden.',
                               'Enter (en Medición Actual): Guarda (convierte , en .) y avanza.',
-                              'Ctrl + Z / Ctrl + Y: Deshacer / Rehacer.',
                               'Shift (al dibujar): Alinea pines rectos.',
-                              'Esc: Salir de estampado, medición guiada o dibujo.'
+                              'Esc: Salir de Unir Pistas, estampado, medición guiada o dibujo.'
                             ]
                           }
                         };

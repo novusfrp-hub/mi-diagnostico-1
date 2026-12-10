@@ -7,7 +7,11 @@ import {
 } from 'lucide-react';
 import SelectorTipoLinea from './SelectorTipoLinea';
 import BandejaPinesFPC from './BandejaPinesFPC';
-import BoardviewRatsnest from './BoardviewRatsnest';
+import BoardviewRatsnest, {
+  normalizarConfigRutaNet,
+  crearEdgeKey,
+  resolverAristasRed
+} from './BoardviewRatsnest';
 import {
   normalizarNetName,
   esRedPropagable,
@@ -687,9 +691,29 @@ export default function VisorMapeoPCB({
   const [hoveredComp, setHoveredComp] = useState(null);
   const [hoveredCoords, setHoveredCoords] = useState({ x: 0, y: 0 });
 
-  // Referencias al SVG y contenedor
+  // Modo de conexión manual de pistas entre pads de la misma red (Estudio)
+  const [modoConectarPistas, setModoConectarPistas] = useState(false);
+  const [padOrigenConexion, setPadOrigenConexion] = useState(null);
+  const [modalAyudaAbierto, setModalAyudaAbierto] = useState(false);
+
+  // Referencias al SVG, contenedor y cursor para Ctrl+D
   const svgRef = useRef(null);
   const svgContainerRef = useRef(null);
+  const lastMouseCanvasPosRef = useRef(null);
+  const puedeEditarMapaRef = useRef(puedeEditarMapa);
+  const duplicarCompRef = useRef(null);
+  const modoConectarPistasRef = useRef(false);
+  const modalAyudaAbiertoRef = useRef(false);
+
+  useEffect(() => { puedeEditarMapaRef.current = puedeEditarMapa; }, [puedeEditarMapa]);
+  useEffect(() => { modoConectarPistasRef.current = modoConectarPistas; }, [modoConectarPistas]);
+  useEffect(() => { modalAyudaAbiertoRef.current = modalAyudaAbierto; }, [modalAyudaAbierto]);
+
+  // Cancelar modo conectar pistas al cambiar herramienta, cara, sector o salir de edición
+  useEffect(() => {
+    setModoConectarPistas(false);
+    setPadOrigenConexion(null);
+  }, [tool, caraPlaca, sectorPlaca, puedeEditarMapa]);
 
   useEffect(() => { zoomRef.current = zoom; }, [zoom]);
   useEffect(() => { posicionRef.current = posicion; }, [posicion]);
@@ -766,6 +790,16 @@ export default function VisorMapeoPCB({
         }
         return;
       }
+      // Ctrl + D / Ctrl + Shift + D: Duplicar componente seleccionado (Molde Limpio / Misma Red)
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'd' || e.key === 'D')) {
+        if (document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA' && document.activeElement.tagName !== 'SELECT') {
+          e.preventDefault();
+          if (puedeEditarMapaRef.current && selectedCompId && duplicarCompRef.current) {
+            duplicarCompRef.current(Boolean(e.shiftKey));
+          }
+          return;
+        }
+      }
       // Ctrl + Z: Deshacer
       if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) {
         if (document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA') {
@@ -780,7 +814,7 @@ export default function VisorMapeoPCB({
           rehacer();
         }
       }
-      if ((e.key === 'r' || e.key === 'R') && selectedCompId && document.activeElement.tagName !== 'INPUT') {
+      if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey && puedeEditarMapaRef.current && selectedCompId && document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA' && document.activeElement.tagName !== 'SELECT') {
         rotarComponente(selectedCompId);
       }
       // Navegación de pads con flechas izquierda / derecha
@@ -793,9 +827,14 @@ export default function VisorMapeoPCB({
           if (avanzarRef.current) avanzarRef.current();
         }
       }
-      // ESC: Cancela modo estampado, medición guiada, bandeja FPC o dibujo
+      // ESC: Cancela modal ayuda, modo conectar pistas, estampado, medición guiada, bandeja FPC o dibujo
       if (e.key === 'Escape') {
-        if (pinFpcActivoParaVincularRef.current) {
+        if (modalAyudaAbiertoRef.current) {
+          setModalAyudaAbierto(false);
+        } else if (modoConectarPistasRef.current) {
+          setModoConectarPistas(false);
+          setPadOrigenConexion(null);
+        } else if (pinFpcActivoParaVincularRef.current) {
           setPinFpcActivoParaVincular(null);
         } else if (modoMedicionGuiadaRef.current) {
           setModoMedicionGuiada(false);
@@ -1780,6 +1819,7 @@ export default function VisorMapeoPCB({
 
   const handleMouseMove = (e) => {
     const coords = getCanvasCoords(e);
+    lastMouseCanvasPosRef.current = { x: coords.x, y: coords.y };
 
     if (isPanning) {
       setPosicion({
@@ -2924,46 +2964,342 @@ export default function VisorMapeoPCB({
     );
   };
 
-  // --- Gestión de Rutas Ortogonales Manuales por Red ---
+  // --- Gestión de Topología y Rutas Ortogonales Manuales por Red ---
+  const rutaNetKeyActiva = useMemo(() => {
+    if (!activeNetName || !esRedPropagable(activeNetName)) return null;
+    return `${caraPlaca}__${normalizarNetName(activeNetName)}`;
+  }, [activeNetName, caraPlaca]);
+
+  const configRutaRedActiva = useMemo(() => {
+    if (!rutaNetKeyActiva) return normalizarConfigRutaNet(null);
+    return normalizarConfigRutaNet(rutasRedes?.[rutaNetKeyActiva]);
+  }, [rutaNetKeyActiva, rutasRedes]);
+
+  // Limpiar pad origen si cambia la red activa
+  useEffect(() => {
+    setPadOrigenConexion(null);
+    if (!activeNetName || !esRedPropagable(activeNetName)) {
+      setModoConectarPistas(false);
+    }
+  }, [activeNetName]);
+
   const actualizarRutaArista = useCallback((rutaNetKey, edgeKey, nuevosNodos) => {
-    const prevNodos = rutasRedes?.[rutaNetKey]?.[edgeKey] ?? null;
+    const cfgPrev = normalizarConfigRutaNet(rutasRedes?.[rutaNetKey]);
+    const prevNodos = cfgPrev.nodos?.[edgeKey] ?? null;
     const nextNodos = nuevosNodos ?? null;
     if (JSON.stringify(prevNodos) === JSON.stringify(nextNodos)) return;
 
     guardarSnapshotHistorial();
     setRutasRedes(prev => {
       const copia = { ...prev };
-      const mapaNet = { ...(copia[rutaNetKey] || {}) };
+      const cfg = normalizarConfigRutaNet(copia[rutaNetKey]);
+      const nuevosNodosMap = { ...(cfg.nodos || {}) };
       if (nuevosNodos === null) {
-        delete mapaNet[edgeKey];
+        delete nuevosNodosMap[edgeKey];
       } else {
-        mapaNet[edgeKey] = nuevosNodos;
+        nuevosNodosMap[edgeKey] = nuevosNodos;
       }
-      if (Object.keys(mapaNet).length === 0) {
-        delete copia[rutaNetKey];
-      } else {
-        copia[rutaNetKey] = mapaNet;
-      }
+
+      const nextEntry = {
+        _modo: cfg.modo,
+        ...(cfg.modo === 'manual' && Array.isArray(cfg.aristas) ? { _aristas: cfg.aristas } : {}),
+        _nodos: nuevosNodosMap
+      };
+      copia[rutaNetKey] = nextEntry;
       return copia;
     });
   }, [rutasRedes, guardarSnapshotHistorial]);
 
-  const resetearRutasRedActiva = useCallback(() => {
-    if (!activeNetName) return;
-    const rutaNetKey = `${caraPlaca}__${normalizarNetName(activeNetName)}`;
-    if (!rutasRedes?.[rutaNetKey]) return;
+  const cambiarModoTopologiaRed = useCallback((nuevoModo) => {
+    if (!rutaNetKeyActiva || !activeNetName) return;
+    guardarSnapshotHistorial();
+    setModoConectarPistas(false);
+    setPadOrigenConexion(null);
+    setRutasRedes(prev => {
+      const copia = { ...prev };
+      const cfg = normalizarConfigRutaNet(copia[rutaNetKeyActiva]);
+      if (nuevoModo === 'manual') {
+        const netNorm = normalizarNetName(activeNetName);
+        const puntosRed = [];
+        componentesVisibles.forEach(c => {
+          (c.pads || []).forEach(p => {
+            if (p && esRedPropagable(p.netName) && normalizarNetName(p.netName) === netNorm) {
+              puntosRed.push({
+                padKey: `${c.id}:${p.id}`,
+                x: c.x + p.x_rel + p.w / 2,
+                y: c.y + p.y_rel + p.h / 2
+              });
+            }
+          });
+        });
+        const { aristas } = resolverAristasRed(puntosRed, copia[rutaNetKeyActiva]);
+        copia[rutaNetKeyActiva] = {
+          _modo: 'manual',
+          _aristas: aristas.map(a => a.edgeKey),
+          _nodos: cfg.nodos || {}
+        };
+      } else {
+        copia[rutaNetKeyActiva] = {
+          _modo: nuevoModo,
+          _nodos: cfg.nodos || {}
+        };
+      }
+      return copia;
+    });
+    const etiqueta = nuevoModo === 'secuencial' ? '🔢 Secuencial (1→N)' : (nuevoModo === 'mst' ? '⚡ Auto (MST)' : '✏️ Manual');
+    setAvisoHudInline({
+      tipo: 'exito',
+      texto: `Pista ${activeNetName}: modo ${etiqueta} aplicado.`
+    });
+  }, [rutaNetKeyActiva, activeNetName, componentesVisibles, guardarSnapshotHistorial]);
+
+  const eliminarAristaRed = useCallback((rutaNetKey, edgeKey, aristasActualesKeys = []) => {
     guardarSnapshotHistorial();
     setRutasRedes(prev => {
-      if (!prev[rutaNetKey]) return prev;
       const copia = { ...prev };
-      delete copia[rutaNetKey];
+      const cfg = normalizarConfigRutaNet(copia[rutaNetKey]);
+      const nuevasAristas = (Array.isArray(aristasActualesKeys) ? aristasActualesKeys : [])
+        .filter(k => k !== edgeKey);
+      const nuevosNodos = { ...(cfg.nodos || {}) };
+      delete nuevosNodos[edgeKey];
+      copia[rutaNetKey] = {
+        _modo: 'manual',
+        _aristas: nuevasAristas,
+        _nodos: nuevosNodos
+      };
+      return copia;
+    });
+    setAvisoHudInline({
+      tipo: 'info',
+      texto: '🗑️ Tramo eliminado (los pads y mediciones siguen intactos). Ctrl+Z para deshacer.'
+    });
+  }, [guardarSnapshotHistorial]);
+
+  const resetearNodosAristaRed = useCallback((rutaNetKey, edgeKey) => {
+    actualizarRutaArista(rutaNetKey, edgeKey, null);
+    setAvisoHudInline({
+      tipo: 'exito',
+      texto: '↺ Codos del tramo restaurados a ortogonal automático.'
+    });
+  }, [actualizarRutaArista]);
+
+  const limpiarPistasRedActiva = useCallback(() => {
+    if (!rutaNetKeyActiva || !activeNetName) return;
+    guardarSnapshotHistorial();
+    setRutasRedes(prev => ({
+      ...prev,
+      [rutaNetKeyActiva]: {
+        _modo: 'manual',
+        _aristas: [],
+        _nodos: {}
+      }
+    }));
+    setPadOrigenConexion(null);
+    setModoConectarPistas(true);
+    setAvisoHudInline({
+      tipo: 'info',
+      texto: `🧹 Pistas de ${activeNetName} limpiadas. Haz clic en los pads en orden (1 → 2 → 3...) para unirlos.`
+    });
+  }, [rutaNetKeyActiva, activeNetName, guardarSnapshotHistorial]);
+
+  const resetearRutasRedActiva = useCallback(() => {
+    if (!rutaNetKeyActiva || !activeNetName) return;
+    const cfg = normalizarConfigRutaNet(rutasRedes?.[rutaNetKeyActiva]);
+    if (!cfg.nodos || Object.keys(cfg.nodos).length === 0) return;
+    guardarSnapshotHistorial();
+    setRutasRedes(prev => {
+      const copia = { ...prev };
+      const actual = normalizarConfigRutaNet(copia[rutaNetKeyActiva]);
+      copia[rutaNetKeyActiva] = {
+        _modo: actual.modo,
+        ...(actual.modo === 'manual' && Array.isArray(actual.aristas) ? { _aristas: actual.aristas } : {}),
+        _nodos: {}
+      };
       return copia;
     });
     setAvisoHudInline({
       tipo: 'exito',
-      texto: `↺ Pista ${activeNetName} restaurada a trazado ortogonal automático.`
+      texto: `↺ Codos manuales de ${activeNetName} restaurados a trazado ortogonal limpio.`
     });
-  }, [activeNetName, caraPlaca, rutasRedes, guardarSnapshotHistorial]);
+  }, [rutaNetKeyActiva, activeNetName, rutasRedes, guardarSnapshotHistorial]);
+
+  const manejarClicPadEnModoConectar = useCallback((comp, pad) => {
+    if (!modoConectarPistas || !puedeEditarMapa || !activeNetName || !rutaNetKeyActiva) return false;
+    const activeNorm = normalizarNetName(activeNetName);
+    const padNorm = normalizarNetName(pad?.netName);
+    if (!esRedPropagable(pad?.netName) || padNorm !== activeNorm) {
+      setAvisoHudInline({
+        tipo: 'aviso',
+        texto: `⚠️ Este pad pertenece a otra red. Selecciona un pad de ${activeNetName}.`
+      });
+      return true;
+    }
+
+    const padInfo = {
+      padKey: `${comp.id}:${pad.id}`,
+      x: comp.x + pad.x_rel + pad.w / 2,
+      y: comp.y + pad.y_rel + pad.h / 2,
+      compId: comp.id,
+      padId: pad.id
+    };
+
+    if (!padOrigenConexion) {
+      setPadOrigenConexion(padInfo);
+      setAvisoHudInline({
+        tipo: 'info',
+        texto: `🔗 Origen fijado en ${comp.nombre}:${pad.id}. Haz clic en el siguiente pad de ${activeNetName}.`
+      });
+      return true;
+    }
+
+    if (padOrigenConexion.padKey === padInfo.padKey) {
+      setPadOrigenConexion(null);
+      setAvisoHudInline({
+        tipo: 'info',
+        texto: '🔀 Origen liberado. Haz clic en otro pad para iniciar una nueva rama en "T".'
+      });
+      return true;
+    }
+
+    const nuevoEdgeKey = crearEdgeKey(padOrigenConexion.padKey, padInfo.padKey);
+
+    // Calcular las aristas actuales antes de pasar a manual
+    const puntosRed = [];
+    componentesVisibles.forEach(c => {
+      (c.pads || []).forEach(p => {
+        if (p && esRedPropagable(p.netName) && normalizarNetName(p.netName) === activeNorm) {
+          puntosRed.push({
+            padKey: `${c.id}:${p.id}`,
+            x: c.x + p.x_rel + p.w / 2,
+            y: c.y + p.y_rel + p.h / 2
+          });
+        }
+      });
+    });
+    const { configNet, aristas: aristasActuales } = resolverAristasRed(puntosRed, rutasRedes?.[rutaNetKeyActiva]);
+    const keysActuales = aristasActuales.map(a => a.edgeKey);
+
+    if (keysActuales.includes(nuevoEdgeKey)) {
+      setPadOrigenConexion(padInfo);
+      setAvisoHudInline({
+        tipo: 'aviso',
+        texto: `ℹ️ Esos dos puntos ya están unidos (no se duplican líneas). Continuando desde ${comp.nombre}:${pad.id}.`
+      });
+      return true;
+    }
+
+    guardarSnapshotHistorial();
+    setRutasRedes(prev => {
+      const copia = { ...prev };
+      copia[rutaNetKeyActiva] = {
+        _modo: 'manual',
+        _aristas: [...keysActuales, nuevoEdgeKey],
+        _nodos: configNet.nodos || {}
+      };
+      return copia;
+    });
+    setPadOrigenConexion(padInfo);
+    setAvisoHudInline({
+      tipo: 'exito',
+      texto: `✅ Tramo unido hacia ${comp.nombre}:${pad.id}. Sigue haciendo clic para encadenar o Esc para terminar.`
+    });
+    return true;
+  }, [modoConectarPistas, puedeEditarMapa, activeNetName, rutaNetKeyActiva, padOrigenConexion, componentesVisibles, rutasRedes, guardarSnapshotHistorial]);
+
+  // --- Duplicado Rápido de Componente (Ctrl + D: Molde Limpio | Ctrl + Shift + D: Misma Red/Continuidad) ---
+  const duplicarComponenteSeleccionado = useCallback((conMismaRed = false) => {
+    if (!puedeEditarMapa || !selectedCompId) return;
+    const orig = componentes.find(c => c && c.id === selectedCompId);
+    if (!orig) return;
+
+    const prefix = TIPO_ABREVIATURAS[orig.tipo] || 'C';
+    const regexPref = new RegExp(`^${prefix}(\\d+)$`, 'i');
+    let maxNum = orig.tipo === 'TestPoint' || orig.tipo === 'Pin_FPC' ? 0 : 1400;
+    componentes.forEach(c => {
+      if (!c || !c.nombre) return;
+      const m = String(c.nombre).trim().match(regexPref);
+      if (m) {
+        const val = parseInt(m[1], 10);
+        if (!Number.isNaN(val) && val > maxNum) maxNum = val;
+      }
+    });
+    const nombreNuevo = `${prefix}${maxNum + 1}`;
+
+    const cursorPos = lastMouseCanvasPosRef.current;
+    const destX = cursorPos
+      ? Math.round(cursorPos.x - (orig.w || 20) / 2)
+      : Math.round(orig.x + 14);
+    const destY = cursorPos
+      ? Math.round(cursorPos.y - (orig.h || 20) / 2)
+      : Math.round(orig.y + 14);
+
+    let redPrincipalClon = null;
+    const nuevosPads = (orig.pads || []).map((p, idx) => {
+      const nNorm = normalizarNetName(p.netName);
+      const esGndONc = p.tipo === 'GND' || p.tipo === 'NC' || nNorm === 'GND' || nNorm === 'NC';
+
+      if (conMismaRed) {
+        if (!esGndONc && !redPrincipalClon && p.netName) redPrincipalClon = p.netName;
+        const { fpcRef, ...sinFpc } = p;
+        return {
+          ...sinFpc,
+          valorActualDiodo: '---',
+          valorActualVoltio: '---',
+          valorActualUa: '---',
+          valorActualOhmio: '---',
+          valorActual: '---'
+        };
+      }
+
+      // Modo Molde Limpio (Ctrl + D)
+      const { fpcRef, categoria, colorCustom, ...basePad } = p;
+      const nuevoNet = esGndONc
+        ? (nNorm === 'NC' ? 'NC' : 'GND')
+        : ((orig.pads || []).length === 1 ? nombreNuevo : `${nombreNuevo}_P${p.id || idx + 1}`);
+
+      return {
+        ...basePad,
+        netName: nuevoNet,
+        tipo: esGndONc ? (nNorm === 'NC' ? 'NC' : 'GND') : 'DATA',
+        valorSanoDiodo: esGndONc && nNorm === 'GND' ? '0.000' : '---',
+        valorSanoVoltio: '---',
+        valorSanoUa: '---',
+        valorSanoOhmio: '---',
+        valorActualDiodo: '---',
+        valorActualVoltio: '---',
+        valorActualUa: '---',
+        valorActualOhmio: '---',
+        valorSano: esGndONc && nNorm === 'GND' ? '0.000' : '---',
+        valorActual: '---'
+      };
+    });
+
+    const prefId = (orig.tipo === 'TestPoint' || orig.tipo === 'Pin_FPC') ? 'pin' : 'smd';
+    const nuevoComp = {
+      ...orig,
+      id: `${prefId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      nombre: nombreNuevo,
+      cara: orig.cara || caraPlaca,
+      x: destX,
+      y: destY,
+      pads: nuevosPads
+    };
+
+    guardarSnapshotHistorial();
+    setComponentes(prev => [...prev, nuevoComp]);
+    setSelectedCompId(nuevoComp.id);
+    setSelectedPadId(nuevosPads[0]?.id || '1');
+    setAvisoHudInline({
+      tipo: 'exito',
+      texto: conMismaRed
+        ? `🔗 Clon de continuidad creado: ${nombreNuevo}${redPrincipalClon ? ` (${redPrincipalClon})` : ''}`
+        : `📋 Molde limpio duplicado: ${nombreNuevo}`
+    });
+  }, [puedeEditarMapa, selectedCompId, componentes, caraPlaca, guardarSnapshotHistorial]);
+
+  useEffect(() => {
+    duplicarCompRef.current = duplicarComponenteSeleccionado;
+  }, [duplicarComponenteSeleccionado]);
 
   const ejecutarGuardadoManualBoardview = useCallback(async () => {
     if (!onGuardar || !puedeEditarMapa || guardando) return;
@@ -3657,6 +3993,28 @@ export default function VisorMapeoPCB({
             >
               <RotateCw size={13} /> <span style={{ fontSize: '0.66rem' }}>Ctrl+Y</span>
             </button>
+
+            <div style={{ width: '1px', height: '18px', background: '#374151', margin: '0 2px' }} />
+
+            {/* Botón Guía Rápida y Atajos (?) */}
+            <button
+              type="button"
+              onClick={() => setModalAyudaAbierto(true)}
+              style={{
+                ...styles.toolBtn,
+                padding: '4px 7px',
+                color: '#38bdf8',
+                background: 'rgba(56, 189, 248, 0.1)',
+                border: '1px solid rgba(56, 189, 248, 0.35)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '3px',
+                fontWeight: 'bold'
+              }}
+              title="Ver guía rápida, funciones de pistas y atajos de teclado (Ctrl+D, R, Esc...)"
+            >
+              <HelpCircle size={13} /> <span style={{ fontSize: '0.66rem' }}>Ayuda</span>
+            </button>
           </div>
           )}
 
@@ -4191,29 +4549,130 @@ export default function VisorMapeoPCB({
           )}
         </div>
 
-        {/* Indicador de Línea Activa + Botón Resetear Ruta Manual */}
+        {/* Indicador de Línea Activa + Controles de Topología de Pistas (1→N, Auto, Manual, Unir, Limpiar, Reset Codos) */}
         {activeNetName && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.75rem', color: '#00ffff' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.73rem', color: '#00ffff', flexWrap: 'wrap' }}>
             <span>Línea Activa:</span>
             <strong style={{ background: 'rgba(0,255,255,0.15)', padding: '2px 8px', borderRadius: '4px', border: '1px solid rgba(0,255,255,0.3)' }}>
               {activeNetName}
             </strong>
-            {puedeEditarMapa && esRedPropagable(activeNetName) && rutasRedes[`${caraPlaca}__${normalizarNetName(activeNetName)}`] && (
-              <button
-                type="button"
-                onClick={resetearRutasRedActiva}
-                style={{
-                  ...styles.imgBtn,
-                  padding: '2px 7px',
-                  fontSize: '0.66rem',
-                  color: '#fbbf24',
-                  borderColor: 'rgba(245, 158, 11, 0.45)',
-                  backgroundColor: 'rgba(245, 158, 11, 0.12)'
-                }}
-                title="Restaurar los codos arrastrados manualmente de esta pista a su ruta automática"
-              >
-                ↺ Resetear Pista
-              </button>
+            {puedeEditarMapa && esRedPropagable(activeNetName) && (
+              <>
+                {/* Selector compacto de modo de topología */}
+                <div style={{ display: 'inline-flex', alignItems: 'center', background: '#0b1120', border: '1px solid #334155', borderRadius: '6px', padding: '1px', gap: '2px' }}>
+                  <button
+                    type="button"
+                    onClick={() => cambiarModoTopologiaRed('secuencial')}
+                    style={{
+                      padding: '2px 6px',
+                      borderRadius: '4px',
+                      border: 'none',
+                      fontSize: '0.64rem',
+                      fontWeight: 'bold',
+                      cursor: 'pointer',
+                      background: configRutaRedActiva.modo === 'secuencial' ? '#0284c7' : 'transparent',
+                      color: configRutaRedActiva.modo === 'secuencial' ? '#ffffff' : '#94a3b8'
+                    }}
+                    title="Conectar pads en el orden exacto en que fueron creados (1→2→3→4→5)"
+                  >
+                    🔢 1→N
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => cambiarModoTopologiaRed('mst')}
+                    style={{
+                      padding: '2px 6px',
+                      borderRadius: '4px',
+                      border: 'none',
+                      fontSize: '0.64rem',
+                      fontWeight: 'bold',
+                      cursor: 'pointer',
+                      background: configRutaRedActiva.modo === 'mst' ? '#0284c7' : 'transparent',
+                      color: configRutaRedActiva.modo === 'mst' ? '#ffffff' : '#94a3b8'
+                    }}
+                    title="Conectar automáticamente por cercanía (Árbol MST)"
+                  >
+                    ⚡ Auto
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => cambiarModoTopologiaRed('manual')}
+                    style={{
+                      padding: '2px 6px',
+                      borderRadius: '4px',
+                      border: 'none',
+                      fontSize: '0.64rem',
+                      fontWeight: 'bold',
+                      cursor: 'pointer',
+                      background: configRutaRedActiva.modo === 'manual' ? '#7c3aed' : 'transparent',
+                      color: configRutaRedActiva.modo === 'manual' ? '#ffffff' : '#94a3b8'
+                    }}
+                    title="Topología manual: edita qué pads se conectan entre sí"
+                  >
+                    ✏️ Manual
+                  </button>
+                </div>
+
+                {/* Botón Unir Pistas (conectar pads haciendo clic en cadena) */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModoConectarPistas(prev => {
+                      const next = !prev;
+                      if (!next) setPadOrigenConexion(null);
+                      return next;
+                    });
+                  }}
+                  style={{
+                    ...styles.imgBtn,
+                    padding: '2px 7px',
+                    fontSize: '0.66rem',
+                    fontWeight: 'bold',
+                    color: modoConectarPistas ? '#042f2e' : '#34d399',
+                    borderColor: modoConectarPistas ? '#10b981' : 'rgba(16, 185, 129, 0.45)',
+                    backgroundColor: modoConectarPistas ? '#34d399' : 'rgba(16, 185, 129, 0.12)'
+                  }}
+                  title="Haz clic en Pad 1 → Pad 2 → Pad 3 para unir pistas en orden. Clic en el mismo pad abre otra rama en T. (Esc para salir)"
+                >
+                  {modoConectarPistas ? '🔗 Conectando… (Esc)' : '🔗 Unir Pistas'}
+                </button>
+
+                {/* Botón Limpiar Pistas de la red activa */}
+                <button
+                  type="button"
+                  onClick={limpiarPistasRedActiva}
+                  style={{
+                    ...styles.imgBtn,
+                    padding: '2px 7px',
+                    fontSize: '0.66rem',
+                    color: '#f87171',
+                    borderColor: 'rgba(239, 68, 68, 0.45)',
+                    backgroundColor: 'rgba(239, 68, 68, 0.12)'
+                  }}
+                  title="Borra solo las líneas de esta red (sin borrar pads ni mediciones) y activa Unir Pistas para rehacerlas desde cero"
+                >
+                  🧹 Limpiar Pistas
+                </button>
+
+                {/* Botón Resetear Codos Manuales */}
+                {configRutaRedActiva.nodos && Object.keys(configRutaRedActiva.nodos).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={resetearRutasRedActiva}
+                    style={{
+                      ...styles.imgBtn,
+                      padding: '2px 7px',
+                      fontSize: '0.66rem',
+                      color: '#fbbf24',
+                      borderColor: 'rgba(245, 158, 11, 0.45)',
+                      backgroundColor: 'rgba(245, 158, 11, 0.12)'
+                    }}
+                    title="Restaurar los codos arrastrados manualmente de esta red a trazado ortogonal limpio (conservando las conexiones)"
+                  >
+                    ↺ Reset Codos
+                  </button>
+                )}
+              </>
             )}
           </div>
         )}
@@ -4228,14 +4687,93 @@ export default function VisorMapeoPCB({
           ref={svgContainerRef}
           style={{
             ...styles.canvasContainer,
-            cursor: tool === 'pan' ? (isPanning ? 'grabbing' : 'grab') : (isDraggingComp ? 'move' : (pinFpcActivoParaVincular ? 'crosshair' : 'default'))
+            cursor: tool === 'pan' ? (isPanning ? 'grabbing' : 'grab') : (isDraggingComp ? 'move' : ((pinFpcActivoParaVincular || modoConectarPistas) ? 'crosshair' : 'default'))
           }}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
-          onMouseLeave={() => { setIsPanning(false); setIsDraggingComp(false); setHoveredComp(null); }}
+          onMouseLeave={() => { setIsPanning(false); setIsDraggingComp(false); setHoveredComp(null); lastMouseCanvasPosRef.current = null; }}
           onContextMenu={(e) => e.preventDefault()}
         >
+          {/* MODAL DE AYUDA RÁPIDA Y ATAJOS DENTRO DEL BOARDVIEW */}
+          {modalAyudaAbierto && (
+            <div
+              style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.75)', zIndex: 4500, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}
+              onClick={() => setModalAyudaAbierto(false)}
+            >
+              <div
+                style={{ backgroundColor: '#0f172a', border: '1.5px solid #38bdf8', borderRadius: '14px', maxWidth: '580px', width: '100%', maxHeight: '85vh', overflowY: 'auto', padding: '20px', color: '#e5e7eb', boxShadow: '0 20px 50px rgba(0,0,0,0.85)' }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #1e293b', paddingBottom: '10px', marginBottom: '12px' }}>
+                  <h3 style={{ margin: 0, color: '#38bdf8', fontSize: '1rem' }}>❓ Guía Rápida y Atajos — Boardview Pro</h3>
+                  <button type="button" onClick={() => setModalAyudaAbierto(false)} style={{ background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer', fontSize: '1rem', fontWeight: 'bold' }}>✕</button>
+                </div>
+
+                <div style={{ fontSize: '0.78rem', lineHeight: 1.5, display: 'flex', flexDirection: 'column', gap: '7px', marginBottom: '14px' }}>
+                  <div style={{ backgroundColor: '#111827', padding: '8px 10px', borderRadius: '8px', border: '1px solid #1f2937' }}>
+                    <strong style={{ color: '#00ffff' }}>1. Modos de Trazado de Pistas:</strong> En 🛠️ Estudio, selecciona una red para alternar entre <strong>🔢 1→N</strong> (respeta el orden en que dibujaste los puntos), <strong>⚡ Auto</strong> (cercanía) o <strong>✏️ Manual</strong>.
+                  </div>
+                  <div style={{ backgroundColor: '#111827', padding: '8px 10px', borderRadius: '8px', border: '1px solid #1f2937' }}>
+                    <strong style={{ color: '#00ffff' }}>2. Conectar, Ramificar y Borrar Tramos:</strong> Usa <strong>🔗 Unir Pistas</strong> y haz clic en cadena (1 → 2 → 3…; clic en el mismo pad abre otra rama en &quot;T&quot;). Pasa el mouse por un tramo y pulsa <strong>✕</strong> (o <strong>clic derecho</strong>) para borrar solo esa línea sin perder pads ni mediciones. <strong>🧹 Limpiar Pistas</strong> borra solo las líneas para rehacerlas desde cero.
+                  </div>
+                  <div style={{ backgroundColor: '#111827', padding: '8px 10px', borderRadius: '8px', border: '1px solid #1f2937' }}>
+                    <strong style={{ color: '#00ffff' }}>3. Deslizar Pistas y Puentes:</strong> Arrastra cualquier tramo recto para moverlo en paralelo. Usa <strong>Alt + Arrastrar</strong> o <strong>doble clic</strong> sobre un tramo largo para crear un puente ortogonal y esquivar otros pads.
+                  </div>
+                </div>
+
+                <div style={{ backgroundColor: '#090d16', padding: '12px 14px', borderRadius: '8px', border: '1px solid #1e293b' }}>
+                  <div style={{ fontSize: '0.72rem', fontWeight: 'bold', color: '#fbbf24', marginBottom: '8px', textTransform: 'uppercase' }}>⌨️ Combinaciones y Atajos de Teclado</div>
+                  <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '0.76rem', color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                    <li><strong>Ctrl + D:</strong> Duplica el componente seleccionado como <strong>molde limpio</strong> (mismo tamaño/forma, red nueva) en la posición del cursor.</li>
+                    <li><strong>Ctrl + Shift + D:</strong> Duplica el componente heredando la <strong>misma red y valores sanos</strong> (ideal para seguir continuidad) en la posición del cursor.</li>
+                    <li><strong>R:</strong> Rota el componente seleccionado 90° (Estudio).</li>
+                    <li><strong>Clic derecho / ✕ en tramo:</strong> Elimina solo esa línea de la red activa.</li>
+                    <li><strong>Alt + Arrastrar / Doble clic en tramo:</strong> Crea un puente ortogonal local.</li>
+                    <li><strong>Ctrl + Z / Ctrl + Y:</strong> Deshacer / Rehacer (componentes, pistas y duplicados).</li>
+                    <li><strong>Ctrl + S:</strong> Guardar Boardview manualmente.</li>
+                    <li><strong>← / →:</strong> Navegar pads en Medir en Orden.</li>
+                    <li><strong>Shift (al dibujar):</strong> Alinea pines rectos.</li>
+                    <li><strong>Esc:</strong> Sale de Unir Pistas, estampado, medición guiada, ayuda o dibujo.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* BANNER FLOTANTE: MODO UNIR PISTAS */}
+          {modoConectarPistas && activeNetName && (
+            <div style={{
+              position: 'absolute',
+              top: '12px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 60,
+              background: 'rgba(6, 78, 59, 0.94)',
+              border: '1.5px solid #34d399',
+              color: '#ecfdf5',
+              padding: '6px 14px',
+              borderRadius: '999px',
+              fontSize: '0.74rem',
+              fontWeight: 'bold',
+              boxShadow: '0 8px 24px rgba(0,0,0,0.55)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              pointerEvents: 'auto'
+            }}>
+              <span>
+                🔗 Unir Pistas ({activeNetName}): Clic en Pad 1 → Pad 2 → Pad 3… (Clic en el mismo pad abre rama en &quot;T&quot;)
+              </span>
+              <button
+                type="button"
+                onClick={() => { setModoConectarPistas(false); setPadOrigenConexion(null); }}
+                style={{ background: '#047857', color: '#ffffff', border: '1px solid #6ee7b7', borderRadius: '6px', padding: '2px 8px', cursor: 'pointer', fontSize: '0.68rem', fontWeight: 'bold' }}
+              >
+                Listo (Esc)
+              </button>
+            </div>
+          )}
           {/* BANNER FLOTANTE: MODO ESTAMPADO FPC */}
           {pinFpcActivoParaVincular && (
             <div style={{
@@ -4942,8 +5480,12 @@ export default function VisorMapeoPCB({
                 rutasRedes={rutasRedes}
                 editable={puedeEditarMapa && tool === 'select' && !pinFpcActivoParaVincular}
                 capaRender="pistas"
+                modoConectarPistas={modoConectarPistas}
+                padOrigenConexion={padOrigenConexion}
                 getCanvasCoords={getCanvasCoords}
                 onActualizarRutaArista={actualizarRutaArista}
+                onEliminarArista={eliminarAristaRed}
+                onResetearNodosArista={resetearNodosAristaRed}
                 obtenerCategoriaInfo={obtenerCategoriaInfo}
               />
 
@@ -4955,6 +5497,10 @@ export default function VisorMapeoPCB({
                   <g
                     key={comp.id}
                     onMouseDown={(e) => {
+                      if (modoConectarPistas) {
+                        e.stopPropagation();
+                        return;
+                      }
                       if (tool === 'select') {
                         e.stopPropagation();
                         setSelectedCompId(comp.id);
@@ -5128,12 +5674,16 @@ export default function VisorMapeoPCB({
                             stroke={isPadSelected ? '#ffffff' : (isNetMatch ? '#00ffff' : (isHoveredFpcMatch ? '#f59e0b' : '#000000'))}
                             strokeWidth={isPadSelected ? '2' : (isNetMatch ? '1.5' : '1')}
                             vectorEffect="non-scaling-stroke"
-                            style={{ cursor: pinFpcActivoParaVincular ? 'crosshair' : 'pointer', transition: 'fill 0.2s' }}
+                            style={{ cursor: (pinFpcActivoParaVincular || modoConectarPistas) ? 'crosshair' : 'pointer', transition: 'fill 0.2s' }}
                             onMouseDown={(e) => {
                               e.stopPropagation();
                             }}
                             onClick={(e) => {
                               e.stopPropagation();
+                              if (modoConectarPistas) {
+                                manejarClicPadEnModoConectar(comp, pad);
+                                return;
+                              }
                               if (pinFpcActivoParaVincular) {
                                 estamparPinFpcEnPad(comp, pad);
                                 return;
@@ -5242,8 +5792,12 @@ export default function VisorMapeoPCB({
                   rutasRedes={rutasRedes}
                   editable={true}
                   capaRender="controles"
+                  modoConectarPistas={modoConectarPistas}
+                  padOrigenConexion={padOrigenConexion}
                   getCanvasCoords={getCanvasCoords}
                   onActualizarRutaArista={actualizarRutaArista}
+                  onEliminarArista={eliminarAristaRed}
+                  onResetearNodosArista={resetearNodosAristaRed}
                   obtenerCategoriaInfo={obtenerCategoriaInfo}
                 />
               )}

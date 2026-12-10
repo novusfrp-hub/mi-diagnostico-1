@@ -1,9 +1,10 @@
 // components/BoardviewRatsnest.jsx
 // Trazado vectorial profesional estilo EDA / Borneo Hardware Solutions:
-// - Conecta 2, 3, 4 o N pads mediante Árbol de Expansión Mínima (Prim MST) pasando por el centro exacto de cada pad.
+// - Soporta 3 modos de topología por red: Secuencial (1→N en orden de creación), Auto (Prim MST) y Manual (grafo editable).
 // - Dibuja tramos ortogonales estrictos (0° / 90°) con chaflán limpio de 45° en cada esquina.
 // - En Modo Estudio (editable), permite deslizar segmentos rectos completos en paralelo (Orthogonal Segment Sliding),
-//   crear puentes ortogonales locales (Alt + Arrastrar o doble clic en tramo) y auto-fusiona colineales al soltar.
+//   crear puentes ortogonales locales (Alt + Arrastrar o doble clic), eliminar tramos individuales (✕ o clic derecho)
+//   y resetear codos por tramo sin afectar el resto de la red.
 // - Animación CSS compositada ultraligera con contraste máximo (rieles negros + carril cian + cuadraditos rojos).
 import React, { useMemo, useState, useRef, useEffect } from 'react';
 import { normalizarNetName, esRedPropagable } from '../utils/boardviewNetUtils';
@@ -23,10 +24,96 @@ function setSharedDragRutaTemp(nextVal) {
 }
 
 /**
+ * Genera una clave canónica simétrica para la conexión entre dos pads (evita duplicados A↔B y B↔A).
+ */
+export function crearEdgeKey(padKeyA, padKeyB) {
+  return padKeyA < padKeyB ? `${padKeyA}__${padKeyB}` : `${padKeyB}__${padKeyA}`;
+}
+
+/**
+ * Normaliza la configuración de una red en rutasRedes manteniendo 100% retrocompatibilidad:
+ * - Sin entrada: modo 'secuencial' por defecto (respeta orden de dibujo 1→N).
+ * - Formato legacy { [edgeKey]: [...] }: interpretado como modo 'mst' con esos nodos.
+ * - Formato extendido { _modo, _aristas, _nodos }: interpretado directamente.
+ */
+export function normalizarConfigRutaNet(rawConfig) {
+  if (!rawConfig || typeof rawConfig !== 'object') {
+    return { modo: 'secuencial', aristas: null, nodos: {} };
+  }
+  if ('_modo' in rawConfig || '_aristas' in rawConfig || '_nodos' in rawConfig) {
+    return {
+      modo: rawConfig._modo || 'secuencial',
+      aristas: Array.isArray(rawConfig._aristas) ? rawConfig._aristas : null,
+      nodos: (rawConfig._nodos && typeof rawConfig._nodos === 'object') ? rawConfig._nodos : {}
+    };
+  }
+  // Formato antiguo (legacy): objeto directo edgeKey -> nodos[]
+  return {
+    modo: 'mst',
+    aristas: null,
+    nodos: rawConfig
+  };
+}
+
+/**
+ * Construye una cadena secuencial respetando el orden exacto en que se crearon/agregaron los pads (1→2→3→...→N).
+ */
+export function construirCadenaSecuencial(pads) {
+  if (!pads || pads.length < 2) return [];
+  const aristas = [];
+  const vistos = new Set();
+  for (let i = 0; i < pads.length - 1; i++) {
+    const u = pads[i];
+    const v = pads[i + 1];
+    if (!u || !v || u.padKey === v.padKey) continue;
+    const [pIni, pFin] = u.padKey < v.padKey ? [u, v] : [v, u];
+    const edgeKey = `${pIni.padKey}__${pFin.padKey}`;
+    if (vistos.has(edgeKey)) continue;
+    vistos.add(edgeKey);
+    aristas.push({ edgeKey, pIni, pFin });
+  }
+  return aristas;
+}
+
+/**
+ * Construye aristas explícitas a partir de una lista de edgeKeys guardados en modo Manual.
+ * Filtra automáticamente cualquier arista huérfana si algún pad fue eliminado del mapa.
+ */
+export function construirAristasManuales(pads, edgeKeysGuardados) {
+  if (!pads || pads.length < 2 || !Array.isArray(edgeKeysGuardados) || edgeKeysGuardados.length === 0) {
+    return [];
+  }
+  const mapaPads = new Map();
+  pads.forEach(p => {
+    if (p && p.padKey) mapaPads.set(p.padKey, p);
+  });
+
+  const aristas = [];
+  const vistos = new Set();
+  edgeKeysGuardados.forEach(rawKey => {
+    if (typeof rawKey !== 'string') return;
+    const partes = rawKey.split('__');
+    if (partes.length !== 2) return;
+    const [kA, kB] = partes;
+    if (!kA || !kB || kA === kB) return;
+    const padA = mapaPads.get(kA);
+    const padB = mapaPads.get(kB);
+    if (!padA || !padB) return;
+
+    const [pIni, pFin] = padA.padKey < padB.padKey ? [padA, padB] : [padB, padA];
+    const edgeKey = `${pIni.padKey}__${pFin.padKey}`;
+    if (vistos.has(edgeKey)) return;
+    vistos.add(edgeKey);
+    aristas.push({ edgeKey, pIni, pFin });
+  });
+  return aristas;
+}
+
+/**
  * Construye un Árbol de Expansión Mínima (Algoritmo de Prim) usando distancia Manhattan
  * para conectar todos los pads de la red pasando exactamente por el centro de cada uno.
  */
-function construirMstPrim(pads) {
+export function construirMstPrim(pads) {
   if (!pads || pads.length < 2) return [];
   const pendientes = [...pads].sort((a, b) => a.padKey.localeCompare(b.padKey));
   const conectados = [pendientes.shift()];
@@ -61,6 +148,20 @@ function construirMstPrim(pads) {
   }
 
   return aristas;
+}
+
+/**
+ * Resuelve la lista final de aristas para una red según su configuración (secuencial, mst o manual).
+ */
+export function resolverAristasRed(pads, rawConfig) {
+  const configNet = normalizarConfigRutaNet(rawConfig);
+  if (configNet.modo === 'manual' && Array.isArray(configNet.aristas)) {
+    return { configNet, aristas: construirAristasManuales(pads, configNet.aristas) };
+  }
+  if (configNet.modo === 'mst') {
+    return { configNet, aristas: construirMstPrim(pads) };
+  }
+  return { configNet, aristas: construirCadenaSecuencial(pads) };
 }
 
 /**
@@ -342,12 +443,17 @@ export default function BoardviewRatsnest({
   rutasRedes = {},
   editable = false,
   capaRender = 'ambas', // 'pistas' | 'controles' | 'ambas'
+  modoConectarPistas = false,
+  padOrigenConexion = null,
   getCanvasCoords = null,
   onActualizarRutaArista = null,
+  onEliminarArista = null,
+  onResetearNodosArista = null,
   obtenerCategoriaInfo
 }) {
   const [dragRutaTemp, setDragRutaTemp] = useState(sharedDragRutaTemp);
   const [segHoverKey, setSegHoverKey] = useState(null);
+  const [edgeHoverKey, setEdgeHoverKey] = useState(null);
   const dragRutaTempRef = useRef(sharedDragRutaTemp);
 
   useEffect(() => {
@@ -403,6 +509,8 @@ export default function BoardviewRatsnest({
           padKey: `${comp.id}:${pad.id}`,
           x: comp.x + pad.x_rel + pad.w / 2,
           y: comp.y + pad.y_rel + pad.h / 2,
+          w: pad.w,
+          h: pad.h,
           compId: comp.id,
           padId: pad.id
         });
@@ -412,15 +520,16 @@ export default function BoardviewRatsnest({
     const resultado = [];
     grupos.forEach(grupo => {
       if (grupo.puntos.length < 2) return;
-      const aristasMst = construirMstPrim(grupo.puntos);
-      const mapaRutasNet = (rutasRedes && rutasRedes[grupo.rutaNetKey]) || {};
+      const rawConfig = rutasRedes && rutasRedes[grupo.rutaNetKey];
+      const { configNet, aristas: aristasBase } = resolverAristasRed(grupo.puntos, rawConfig);
+      const mapaNodosNet = configNet.nodos || {};
 
-      const aristasProcesadas = aristasMst.map(arista => {
+      const aristasProcesadas = aristasBase.map(arista => {
         const estaEnDrag = dragRutaTemp &&
           dragRutaTemp.rutaNetKey === grupo.rutaNetKey &&
           dragRutaTemp.edgeKey === arista.edgeKey;
 
-        const nodosGuardados = mapaRutasNet[arista.edgeKey];
+        const nodosGuardados = mapaNodosNet[arista.edgeKey];
         const nodos = estaEnDrag
           ? dragRutaTemp.nodos
           : (Array.isArray(nodosGuardados) ? nodosGuardados : generarNodosOrtogonalesAuto(arista.pIni, arista.pFin));
@@ -439,6 +548,7 @@ export default function BoardviewRatsnest({
 
       resultado.push({
         ...grupo,
+        modoTopologia: configNet.modo,
         aristas: aristasProcesadas
       });
     });
@@ -448,7 +558,7 @@ export default function BoardviewRatsnest({
   }, [componentesVisibles, activeNetName, modoHilos, caraPlaca, rutasRedes, dragRutaTemp, obtenerCategoriaInfo, capaRender, editable]);
 
   const iniciarArrastreSegmento = (e, rutaNetKey, arista, segIdx) => {
-    if (!editable || !getCanvasCoords) return;
+    if (!editable || !getCanvasCoords || e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
 
@@ -512,6 +622,16 @@ export default function BoardviewRatsnest({
     onActualizarRutaArista(rutaNetKey, arista.edgeKey, nodosLimpios);
   };
 
+  const manejarEliminarTramo = (e, ruta, arista) => {
+    if (!editable || !onEliminarArista) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const aristasActualesKeys = ruta.aristas.map(a => a.edgeKey);
+    setEdgeHoverKey(null);
+    setSegHoverKey(null);
+    onEliminarArista(ruta.rutaNetKey, arista.edgeKey, aristasActualesKeys);
+  };
+
   if (rutas.length === 0) return null;
 
   const mostrarPistas = capaRender === 'ambas' || capaRender === 'pistas';
@@ -531,6 +651,13 @@ export default function BoardviewRatsnest({
           .pcb-trace-active-flow {
             stroke-dasharray: 6 16;
             animation: pcbSignalFlow 0.95s linear infinite;
+          }
+          @keyframes pcbOriginPulse {
+            0%, 100% { opacity: 0.95; }
+            50% { opacity: 0.35; }
+          }
+          .pcb-origin-ring {
+            animation: pcbOriginPulse 0.9s ease-in-out infinite;
           }
         `}</style>
       )}
@@ -596,11 +723,77 @@ export default function BoardviewRatsnest({
               />
             ))}
 
-            {/* 4. Controles de Deslizamiento Paralelo de Segmentos (Solo en Modo Estudio y sobre la red activa) */}
-            {mostrarControles && ruta.esActiva && ruta.aristas.map(arista => {
-              const totalSegs = arista.vertices.length - 1;
+            {/* Insignias numeradas de orden (1, 2, 3...) y anillo origen en Modo Estudio */}
+            {mostrarControles && ruta.esActiva && (ruta.modoTopologia === 'secuencial' || modoConectarPistas) && ruta.puntos.map((pt, idx) => {
+              const esOrigen = modoConectarPistas && padOrigenConexion && padOrigenConexion.padKey === pt.padKey;
+              const badgeX = pt.x + (pt.w ? pt.w / 2 : 6) + 5;
+              const badgeY = pt.y - (pt.h ? pt.h / 2 : 6) - 3;
               return (
-                <g key={`ctrl_${arista.edgeKey}`}>
+                <g key={`ord_${pt.padKey}_${idx}`} style={{ pointerEvents: 'none' }}>
+                  {esOrigen && (
+                    <circle
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={Math.max(pt.w || 12, pt.h || 12) * 0.72 + 4}
+                      fill="rgba(16, 185, 129, 0.16)"
+                      stroke="#10b981"
+                      strokeWidth="2.2"
+                      strokeDasharray="4 2"
+                      vectorEffect="non-scaling-stroke"
+                      className="pcb-origin-ring"
+                    />
+                  )}
+                  <circle
+                    cx={badgeX}
+                    cy={badgeY}
+                    r="6"
+                    fill={esOrigen ? '#10b981' : '#0f172a'}
+                    stroke={esOrigen ? '#ffffff' : '#00e5ff'}
+                    strokeWidth="1.2"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  <text
+                    x={badgeX}
+                    y={badgeY + 2.5}
+                    textAnchor="middle"
+                    fill="#ffffff"
+                    style={{ fontSize: '7.5px', fontWeight: 'bold', fontFamily: 'Consolas, monospace', userSelect: 'none' }}
+                  >
+                    {idx + 1}
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* 4. Controles de Deslizamiento Paralelo + Eliminación Individual de Tramos (Solo en Modo Estudio y fuera de Unir Pistas) */}
+            {mostrarControles && ruta.esActiva && !modoConectarPistas && ruta.aristas.map(arista => {
+              const totalSegs = arista.vertices.length - 1;
+              const isEdgeHovered = edgeHoverKey === arista.edgeKey;
+
+              // Calcular el segmento más largo para ubicar el botón ✕ (y ↺ si tiene codos manuales)
+              let mejorSeg = null;
+              let maxLen = -1;
+              for (let i = 0; i < totalSegs; i++) {
+                const a = arista.vertices[i];
+                const b = arista.vertices[i + 1];
+                const len = Math.hypot(b.x - a.x, b.y - a.y);
+                if (len > maxLen) {
+                  maxLen = len;
+                  mejorSeg = { a, b, len, esHoriz: Math.abs(b.x - a.x) >= Math.abs(b.y - a.y) };
+                }
+              }
+
+              const btnBaseX = mejorSeg ? (mejorSeg.a.x + mejorSeg.b.x) / 2 : 0;
+              const btnBaseY = mejorSeg ? (mejorSeg.a.y + mejorSeg.b.y) / 2 : 0;
+              const btnDelX = mejorSeg ? (mejorSeg.esHoriz ? btnBaseX : btnBaseX + 14) : 0;
+              const btnDelY = mejorSeg ? (mejorSeg.esHoriz ? btnBaseY - 14 : btnBaseY) : 0;
+
+              return (
+                <g
+                  key={`ctrl_${arista.edgeKey}`}
+                  onMouseEnter={() => setEdgeHoverKey(arista.edgeKey)}
+                  onMouseLeave={() => setEdgeHoverKey(prev => (prev === arista.edgeKey ? null : prev))}
+                >
                   {arista.vertices.slice(0, -1).map((vA, segIdx) => {
                     const vB = arista.vertices[segIdx + 1];
                     const dx = vB.x - vA.x;
@@ -647,11 +840,12 @@ export default function BoardviewRatsnest({
                           style={{ pointerEvents: 'stroke', cursor }}
                           onMouseDown={(e) => iniciarArrastreSegmento(e, ruta.rutaNetKey, arista, segIdx)}
                           onDoubleClick={(e) => insertarPuenteDobleClic(e, ruta.rutaNetKey, arista, segIdx)}
+                          onContextMenu={(e) => manejarEliminarTramo(e, ruta, arista)}
                         >
                           <title>
                             {esHoriz
-                              ? 'Arrastra ↑↓ para deslizar todo este tramo en paralelo | Alt+Arrastrar o Doble clic: crear puente'
-                              : 'Arrastra ←→ para deslizar todo este tramo en paralelo | Alt+Arrastrar o Doble clic: crear puente'}
+                              ? 'Arrastra ↑↓ para deslizar tramo | Alt+Arrastrar o Doble clic: puente | Clic derecho: eliminar este tramo'
+                              : 'Arrastra ←→ para deslizar tramo | Alt+Arrastrar o Doble clic: puente | Clic derecho: eliminar este tramo'}
                           </title>
                         </line>
 
@@ -671,17 +865,85 @@ export default function BoardviewRatsnest({
                             style={{ pointerEvents: 'auto', cursor }}
                             onMouseDown={(e) => iniciarArrastreSegmento(e, ruta.rutaNetKey, arista, segIdx)}
                             onDoubleClick={(e) => insertarPuenteDobleClic(e, ruta.rutaNetKey, arista, segIdx)}
+                            onContextMenu={(e) => manejarEliminarTramo(e, ruta, arista)}
                           >
                             <title>
                               {esHoriz
-                                ? 'Arrastra ↑↓ para deslizar todo este tramo en paralelo | Alt+Arrastrar o Doble clic: crear puente'
-                                : 'Arrastra ←→ para deslizar todo este tramo en paralelo | Alt+Arrastrar o Doble clic: crear puente'}
+                                ? 'Arrastra ↑↓ para deslizar tramo | Alt+Arrastrar o Doble clic: puente | Clic derecho: eliminar este tramo'
+                                : 'Arrastra ←→ para deslizar tramo | Alt+Arrastrar o Doble clic: puente | Clic derecho: eliminar este tramo'}
                             </title>
                           </rect>
                         )}
                       </g>
                     );
                   })}
+
+                  {/* Botones flotantes al pasar cursor sobre el tramo: ✕ Eliminar tramo y ↺ Reset codos */}
+                  {isEdgeHovered && mejorSeg && maxLen >= 18 && !dragRutaTemp && (
+                    <g className="interactive-handle">
+                      {/* Botón ✕ Eliminar solo este tramo */}
+                      {onEliminarArista && (
+                        <g
+                          style={{ pointerEvents: 'auto', cursor: 'pointer' }}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => manejarEliminarTramo(e, ruta, arista)}
+                        >
+                          <circle
+                            cx={btnDelX}
+                            cy={btnDelY}
+                            r="7.5"
+                            fill="#dc2626"
+                            stroke="#ffffff"
+                            strokeWidth="1.3"
+                            vectorEffect="non-scaling-stroke"
+                          />
+                          <text
+                            x={btnDelX}
+                            y={btnDelY + 3}
+                            textAnchor="middle"
+                            fill="#ffffff"
+                            style={{ fontSize: '9px', fontWeight: 'bold', fontFamily: 'sans-serif', userSelect: 'none', pointerEvents: 'none' }}
+                          >
+                            ✕
+                          </text>
+                          <title>Eliminar solo este tramo (no borra los pads ni mediciones)</title>
+                        </g>
+                      )}
+
+                      {/* Botón ↺ Resetear solo los codos manuales de este tramo */}
+                      {arista.tieneManual && onResetearNodosArista && (
+                        <g
+                          style={{ pointerEvents: 'auto', cursor: 'pointer' }}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onResetearNodosArista(ruta.rutaNetKey, arista.edgeKey);
+                          }}
+                        >
+                          <circle
+                            cx={btnDelX + 16}
+                            cy={btnDelY}
+                            r="7.5"
+                            fill="#d97706"
+                            stroke="#ffffff"
+                            strokeWidth="1.3"
+                            vectorEffect="non-scaling-stroke"
+                          />
+                          <text
+                            x={btnDelX + 16}
+                            y={btnDelY + 3}
+                            textAnchor="middle"
+                            fill="#ffffff"
+                            style={{ fontSize: '9px', fontWeight: 'bold', fontFamily: 'sans-serif', userSelect: 'none', pointerEvents: 'none' }}
+                          >
+                            ↺
+                          </text>
+                          <title>Restaurar solo los codos de este tramo a ortogonal automático</title>
+                        </g>
+                      )}
+                    </g>
+                  )}
                 </g>
               );
             })}
