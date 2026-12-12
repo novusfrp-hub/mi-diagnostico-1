@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { doc, setDoc, addDoc, collection, getDocs, deleteDoc, updateDoc, getDoc, onSnapshot } from 'firebase/firestore';
 import { signInWithEmailAndPassword, signOut, onAuthStateChanged } from 'firebase/auth';
 import { db, auth } from '../firebase';
-import { Sun, Moon, ArrowLeft, RefreshCcw, RefreshCw, Zap, Smartphone, AlertTriangle, ChevronRight, Home, Shield, ShieldCheck, Camera, CheckCircle2, XCircle, Settings, Plus, Save, X, Trash2, Edit, ChevronDown, CornerDownRight, LogOut, Lightbulb, Usb, Map, Play, Flame, ClipboardList, History, Printer, FileText, MessageCircle, Link, Monitor, Mic, MicOff, Cpu, Image as ImageIcon, Maximize2, Search, User, Users, Lock, Pin, RotateCcw, Copy, Check } from 'lucide-react';
+import { Sun, Moon, ArrowLeft, RefreshCcw, RefreshCw, Zap, Smartphone, AlertTriangle, ChevronRight, Home, Shield, ShieldCheck, Camera, CheckCircle2, XCircle, Settings, Plus, Save, X, Trash2, Edit, ChevronDown, CornerDownRight, LogOut, Lightbulb, Usb, Map, Play, Flame, ClipboardList, History, Printer, FileText, MessageCircle, Link, Monitor, Mic, MicOff, Cpu, Image as ImageIcon, Maximize2, Search, User, Users, Lock, Pin, RotateCcw, Copy, Check, Eye, Activity, Wrench } from 'lucide-react';
 
 import FPCInteligente from '../components/FPCInteligente.js';
 import ICInteligente from '../components/ICInteligente.js';
@@ -4463,31 +4463,33 @@ export default function AppDiagnostico() {
                       };
 
                       return (
-                        <div style={{ padding: '14px', maxWidth: '780px', margin: '10px auto' }}>
-                          <div style={{ background: '#0a0d16', border: '1.5px solid #1f2937', borderRadius: '16px', padding: '24px 22px', boxShadow: '0 12px 35px rgba(0,0,0,0.5)' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '18px', borderBottom: '1px solid #1f2937', paddingBottom: '14px' }}>
+                        <div style={{ padding: '14px', maxWidth: '820px', margin: '10px auto' }}>
+                          <div style={{ backgroundColor: '#111317', border: '1px solid #1f242d', borderRadius: '10px', padding: '20px 22px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '16px', borderBottom: '1px solid #1f242d', paddingBottom: '14px' }}>
                               <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                <div style={{ width: '42px', height: '42px', borderRadius: '10px', background: 'rgba(0,255,255,0.1)', border: '1px solid rgba(0,255,255,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                  <Map size={22} color="#00ffff" />
+                                <div style={{ width: '38px', height: '38px', borderRadius: '8px', backgroundColor: '#161920', border: '1px solid #1f242d', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                  <Map size={18} color="#60a5fa" />
                                 </div>
                                 <div>
-                                  <h3 style={{ color: '#fff', margin: 0, fontSize: '1.05rem', letterSpacing: '0.02em' }}>BOARDVIEW PRO · {`${modeloActivo?.marca || ''} ${modeloActivo?.nombre || ''}`.trim()}</h3>
-                                  <p style={{ color: '#9ca3af', fontSize: '0.78rem', margin: '3px 0 0 0' }}>
-                                    Elige un sector y cómo deseas ingresar: vista limpia estilo Borneo, medición en mesa o estudio de edición.
+                                  <h3 style={{ color: '#f3f4f6', margin: 0, fontSize: '0.98rem', fontWeight: 600, letterSpacing: '0.01em' }}>
+                                    Boardview · {`${modeloActivo?.marca || ''} ${modeloActivo?.nombre || ''}`.trim()}
+                                  </h3>
+                                  <p style={{ color: '#8b92a5', fontSize: '0.76rem', margin: '2px 0 0 0' }}>
+                                    Selecciona un sector y el modo de trabajo: consulta técnica, medición con multímetro o edición de mapa.
                                   </p>
                                 </div>
                               </div>
                               {!hayMapeo && (
-                                <span style={{ fontSize: '0.72rem', padding: '4px 10px', borderRadius: '6px', background: 'rgba(245,158,11,0.15)', border: '1px solid rgba(245,158,11,0.4)', color: '#fbbf24', fontWeight: 'bold' }}>
-                                  ⚪ Aún sin componentes mapeados
+                                <span style={{ fontSize: '0.7rem', padding: '3px 9px', borderRadius: '5px', backgroundColor: '#1a150b', border: '1px solid #3b2d12', color: '#f59e0b', fontWeight: 600 }}>
+                                  Sin componentes mapeados
                                 </span>
                               )}
                             </div>
 
-                            {/* Selector rápido de sectores del modelo */}
-                            <div style={{ marginBottom: '20px' }}>
-                              <div style={{ fontSize: '0.72rem', color: '#9ca3af', fontWeight: 'bold', textTransform: 'uppercase', marginBottom: '8px', letterSpacing: '0.04em' }}>
-                                📍 Sectores disponibles ({listaSectores.length})
+                            {/* Selector de sectores del modelo */}
+                            <div style={{ marginBottom: '18px' }}>
+                              <div style={{ fontSize: '0.68rem', color: '#6b7280', fontWeight: 700, textTransform: 'uppercase', marginBottom: '8px', letterSpacing: '0.06em' }}>
+                                Sectores disponibles ({listaSectores.length})
                               </div>
                               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '8px' }}>
                                 {listaSectores.map(sec => {
@@ -4499,21 +4501,20 @@ export default function AppDiagnostico() {
                                       onClick={() => setSectorInicialBoardviewOverride(sec.nombre)}
                                       style={{
                                         textAlign: 'left',
-                                        padding: '10px 12px',
-                                        borderRadius: '10px',
-                                        border: activo ? '1.5px solid #00ffff' : '1px solid #374151',
-                                        background: activo ? 'rgba(0, 255, 255, 0.1)' : '#111827',
-                                        color: '#f3f4f6',
-                                        cursor: 'pointer',
-                                        transition: 'all 0.15s'
+                                        padding: '9px 12px',
+                                        borderRadius: '7px',
+                                        border: activo ? '1px solid #3b82f6' : '1px solid #1f242d',
+                                        backgroundColor: activo ? '#162032' : '#161920',
+                                        color: '#e5e7eb',
+                                        cursor: 'pointer'
                                       }}
                                     >
-                                      <div style={{ fontSize: '0.82rem', fontWeight: 'bold', color: activo ? '#00ffff' : '#ffffff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                      <div style={{ fontSize: '0.8rem', fontWeight: 600, color: activo ? '#93c5fd' : '#f3f4f6', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                         <span>{sec.nombre}</span>
-                                        {sec.hasFoto && <span title="Tiene foto cargada">📷</span>}
+                                        {sec.hasFoto && <Camera size={13} color="#8b92a5" />}
                                       </div>
-                                      <div style={{ fontSize: '0.7rem', color: '#9ca3af', marginTop: '4px' }}>
-                                        Cara A: <strong style={{ color: '#60a5fa' }}>{sec.compsA}</strong> · Cara B: <strong style={{ color: '#c084fc' }}>{sec.compsB}</strong>
+                                      <div style={{ fontSize: '0.69rem', color: '#8b92a5', marginTop: '4px', fontFamily: "Consolas, 'JetBrains Mono', monospace" }}>
+                                        Cara A: <strong style={{ color: '#cbd5e1' }}>{sec.compsA}</strong> · Cara B: <strong style={{ color: '#cbd5e1' }}>{sec.compsB}</strong>
                                       </div>
                                     </button>
                                   );
@@ -4521,40 +4522,17 @@ export default function AppDiagnostico() {
                               </div>
                             </div>
 
-                            {/* 3 Botones claros de acceso */}
-                            <div style={{ display: 'grid', gridTemplateColumns: puedeEditarHardware ? 'repeat(3, 1fr)' : 'repeat(2, 1fr)', gap: '12px' }}>
+                            {/* 3 Botones de acceso limpios (estilo IDE mate) */}
+                            <div style={{ display: 'grid', gridTemplateColumns: puedeEditarHardware ? 'repeat(3, 1fr)' : 'repeat(2, 1fr)', gap: '10px' }}>
                               <button
                                 type="button"
                                 onClick={() => abrirEnModo('vista')}
                                 style={{
-                                  padding: '14px 12px',
-                                  borderRadius: '12px',
-                                  border: '1.5px solid #00ffff',
-                                  background: 'linear-gradient(135deg, rgba(6,182,212,0.22), rgba(14,116,144,0.35))',
-                                  color: '#ffffff',
-                                  cursor: 'pointer',
-                                  textAlign: 'left',
-                                  display: 'flex',
-                                  flexDirection: 'column',
-                                  gap: '5px',
-                                  boxShadow: '0 0 18px rgba(0,255,255,0.16)'
-                                }}
-                              >
-                                <span style={{ fontSize: '0.92rem', fontWeight: 'bold', color: '#00ffff' }}>🔍 Modo Consulta</span>
-                                <span style={{ fontSize: '0.72rem', color: '#cbd5e1', lineHeight: 1.35 }}>
-                                  Plano guía limpio al 100% de pantalla: pasa el cursor sobre cualquier pin para ver todas sus escalas y recorrido de pista.
-                                </span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => abrirEnModo('diagnostico')}
-                                style={{
-                                  padding: '14px 12px',
-                                  borderRadius: '12px',
-                                  border: '1.5px solid #3b82f6',
-                                  background: 'linear-gradient(135deg, rgba(37,99,235,0.22), rgba(29,78,216,0.35))',
-                                  color: '#ffffff',
+                                  padding: '13px 14px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #2b4c7e',
+                                  backgroundColor: '#131b28',
+                                  color: '#f3f4f6',
                                   cursor: 'pointer',
                                   textAlign: 'left',
                                   display: 'flex',
@@ -4562,9 +4540,35 @@ export default function AppDiagnostico() {
                                   gap: '5px'
                                 }}
                               >
-                                <span style={{ fontSize: '0.92rem', fontWeight: 'bold', color: '#60a5fa' }}>🩺 Modo Diagnóstico</span>
-                                <span style={{ fontSize: '0.72rem', color: '#cbd5e1', lineHeight: 1.35 }}>
-                                  Medir placa de cliente con multímetro USB y comparar contra Placa Buena.
+                                <span style={{ fontSize: '0.86rem', fontWeight: 600, color: '#93c5fd', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                  <Eye size={15} /> Modo Consulta
+                                </span>
+                                <span style={{ fontSize: '0.72rem', color: '#8b92a5', lineHeight: 1.4 }}>
+                                  Interfaz técnica de solo lectura: inspector de línea, dónde medir y buscador Ctrl+K.
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => abrirEnModo('diagnostico')}
+                                style={{
+                                  padding: '13px 14px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #1f242d',
+                                  backgroundColor: '#161920',
+                                  color: '#f3f4f6',
+                                  cursor: 'pointer',
+                                  textAlign: 'left',
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: '5px'
+                                }}
+                              >
+                                <span style={{ fontSize: '0.86rem', fontWeight: 600, color: '#e5e7eb', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                  <Activity size={15} color="#60a5fa" /> Modo Diagnóstico
+                                </span>
+                                <span style={{ fontSize: '0.72rem', color: '#8b92a5', lineHeight: 1.4 }}>
+                                  Medir placa de cliente con multímetro USB y comparar contra referencia sana.
                                 </span>
                               </button>
 
@@ -4573,11 +4577,11 @@ export default function AppDiagnostico() {
                                   type="button"
                                   onClick={() => abrirEnModo('mapeo')}
                                   style={{
-                                    padding: '14px 12px',
-                                    borderRadius: '12px',
-                                    border: '1.5px solid #10b981',
-                                    background: 'linear-gradient(135deg, rgba(16,185,129,0.2), rgba(5,150,105,0.35))',
-                                    color: '#ffffff',
+                                    padding: '13px 14px',
+                                    borderRadius: '8px',
+                                    border: '1px solid #1f242d',
+                                    backgroundColor: '#161920',
+                                    color: '#f3f4f6',
                                     cursor: 'pointer',
                                     textAlign: 'left',
                                     display: 'flex',
@@ -4585,9 +4589,11 @@ export default function AppDiagnostico() {
                                     gap: '5px'
                                   }}
                                 >
-                                  <span style={{ fontSize: '0.92rem', fontWeight: 'bold', color: '#34d399' }}>🛠️ Estudio de Edición</span>
-                                  <span style={{ fontSize: '0.72rem', color: '#cbd5e1', lineHeight: 1.35 }}>
-                                    Subir fotos, dibujar SMD / Peine FPC, vincular pines y guardar en nube.
+                                  <span style={{ fontSize: '0.86rem', fontWeight: 600, color: '#e5e7eb', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                    <Wrench size={15} color="#34d399" /> Estudio de Edición
+                                  </span>
+                                  <span style={{ fontSize: '0.72rem', color: '#8b92a5', lineHeight: 1.4 }}>
+                                    Subir fotos, dibujar SMD / ICs / Peine FPC, vincular pines y guardar.
                                   </span>
                                 </button>
                               )}

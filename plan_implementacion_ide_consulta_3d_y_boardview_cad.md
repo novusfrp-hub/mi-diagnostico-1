@@ -226,14 +226,20 @@ Crear un parser modular en JavaScript puro (ejecutado en el navegador con `FileR
 
 Para evitar regresiones y entregar valor visible desde el primer cambio, el modelo ejecutor debe implementar y probar en este orden exacto:
 
-1. **Entrega 1 (Impacto Visual Inmediato — Fases 1 y 2):**
+1. **Entrega 1 (COMPLETADA — Fases 1 y 2):**
    - `utils/lineColorTheme.js` + `components/boardview/ModalColoresLineas.jsx`.
    - `components/boardview/InspectorConsultaPro.jsx` (con la tarjeta **"DÓNDE MEDIR"**, acordeones de ICs/Conectores, Omnibox `Ctrl + K`, navegador flotante `< Anterior | 1 de N | Siguiente >`, píldora de red en lienzo, rojo reservado para selección y barra de estado inferior con `ref`).
    - Integración limpia en `VisorMapeoPCB.js` cuando `esModoVista === true`.
-2. **Entrega 2 (Efecto "Wow" 3D — Fase 3):**
+2. **Entrega 1.5 (COMPLETADA — Unificación IDE + Tipos `IC`/`Conector` + Lector CAD `.bvr`/`.brd`/`.cad`/`.asc` + Placa Demo):**
+   - Tipos `IC (U)` y `Conector (J)` en `VisorMapeoPCB.js` (dibujo en 1 paso + encapsulado visual).
+   - Unificación visual mate IDE (cero emojis/degradados/neón) en `Modo Diagnóstico`, `Modo Estudio` y Portada Boardview de `pages/index.js`.
+   - `utils/boardviewCadParser.js` con soporte local en navegador para `.bvr`, `.brd` ASCII, `.cad`, `.asc`, `.json` + `generarPlacaDemoCad()` y botones `Abrir CAD` / `Demo`.
+3. **Entrega 2 (SIGUIENTE — Efecto "Wow" 3D — Fase 3):**
    - Instalar `three`, crear `components/boardview/Visor3DProceduralPCB.jsx` con `InstancedMesh`, render bajo demanda (**0% CPU en reposo**), componentes activos en rojo coral, etiquetas flotantes HTML proyectadas solo en la red activa y barra de cámaras (`Cara A`, `Cara B`, `Dar la vuelta`, `Isométrica`, `Ver todo`).
-3. **Entrega 3 (Escala Masiva CAD + Split PDF — Fases 4 y 5):**
-   - Tipos `IC` y `Conector` en Estudio, `utils/boardviewCadParser.js` (`.bvr`, `.brd`, `.asc`, `.cad`), `CanvasBoardview2D.jsx` con LOD para placas de `+10,000 pads` (guardando solo deltas de mediciones en Firestore) y `VisorDocumentoSplit.jsx` (`Placa + Esquema`).
+4. **Entrega 3 (PENDIENTE — Escala Masiva `<canvas>` 2D LOD + Split PDF + Resto de Suite):**
+   - `CanvasBoardview2D.jsx` con LOD para placas de `+10,000 pads` (guardando solo deltas de mediciones en Firestore).
+   - `VisorDocumentoSplit.jsx` (`Placa + Esquema` con PDF).
+   - Extender el estándar visual IDE al resto de pestañas (`FPCInteligente.js`, `FPCBateria.js`, `ICInteligente.js`, `EscanerRFFE.js`, barra principal de `pages/index.js`).
 
 ---
 

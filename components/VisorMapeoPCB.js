@@ -22,6 +22,7 @@ import BoardviewRatsnest, {
   resolverAristasRed
 } from './BoardviewRatsnest';
 import { exportarVideoAnimacionBoardview } from '../utils/boardviewVideoExporter';
+import { parseBoardviewFile, generarPlacaDemoCad } from '../utils/boardviewCadParser';
 import {
   normalizarNetName,
   esRedPropagable,
@@ -41,13 +42,15 @@ import {
   esUrlFirebaseStorage
 } from '../lib/storageHelper';
 
-const TIPOS_COMPONENTE = ['Capacitor', 'Resistencia', 'Diodo', 'Bobina', 'Pin_FPC', 'TestPoint', 'Transistor'];
+const TIPOS_COMPONENTE = ['Capacitor', 'Resistencia', 'Diodo', 'Bobina', 'IC', 'Conector', 'Pin_FPC', 'TestPoint', 'Transistor'];
 
 const TIPO_ABREVIATURAS = {
   Capacitor: 'C',
   Resistencia: 'R',
   Diodo: 'D',
   Bobina: 'L',
+  IC: 'U',
+  Conector: 'J',
   Pin_FPC: 'J',
   TestPoint: 'TP',
   Transistor: 'Q'
@@ -743,6 +746,48 @@ export default function VisorMapeoPCB({
   const [mostrarValoresPads, setMostrarValoresPads] = useState(false);
   const [espejoHorizontal, setEspejoHorizontal] = useState(false);
   const [layoutConsulta, setLayoutConsulta] = useState('placa'); // 'placa' | 'placa_esquema' | 'esquema'
+  const [cadOutline, setCadOutline] = useState([]);
+  const cadFileInputRef = useRef(null);
+
+  const cargarArchivoCadLocal = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      const text = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
+      const parsed = parseBoardviewFile(file.name, text, buffer);
+      setComponentes(parsed.componentes);
+      setCadOutline(parsed.outline || []);
+      setPlacaSize({ w: parsed.width, h: parsed.height });
+      setShowPlaca(false);
+      setSelectedCompId(null);
+      setSelectedPadId(null);
+      setAvisoHudInline({
+        tipo: 'exito',
+        texto: `${file.name}: ${parsed.stats.pads.toLocaleString()} pads · ${parsed.stats.nets.toLocaleString()} líneas cargadas localmente.`
+      });
+      setTimeout(() => fitToView({ w: parsed.width, h: parsed.height }), 60);
+    } catch (err) {
+      setAvisoHudInline({ tipo: 'error', texto: err.message || 'No se pudo leer el archivo Boardview.' });
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const cargarPlacaDemo = () => {
+    const demo = generarPlacaDemoCad();
+    setComponentes(demo.componentes);
+    setCadOutline(demo.outline || []);
+    setPlacaSize({ w: demo.width, h: demo.height });
+    setShowPlaca(false);
+    setSelectedCompId(null);
+    setSelectedPadId(null);
+    setAvisoHudInline({
+      tipo: 'exito',
+      texto: `Placa Demo cargada (${demo.stats.pads} pads · ${demo.stats.nets} líneas). Haz clic en cualquier pad o usa Ctrl+K.`
+    });
+    setTimeout(() => fitToView({ w: demo.width, h: demo.height }), 60);
+  };
 
   useEffect(() => {
     const onThemeUpdate = (ev) => {
@@ -2081,6 +2126,12 @@ export default function VisorMapeoPCB({
         } else if (tipoDrawing === 'Peine_FPC') {
           finalW = 180;
           finalH = 44;
+        } else if (tipoDrawing === 'IC') {
+          finalW = 110;
+          finalH = 110;
+        } else if (tipoDrawing === 'Conector') {
+          finalW = 120;
+          finalH = 40;
         } else {
           finalW = 20;
           finalH = 30;
@@ -2092,6 +2143,12 @@ export default function VisorMapeoPCB({
       // Generador rápido de Peine FPC (1 o 2 filas auto-numeradas)
       if (tipoDrawing === 'Peine_FPC') {
         confirmPeineFpcCreation(padFinal);
+        return;
+      }
+
+      // Creación en 1 paso para IC (U) o Conector (J)
+      if (tipoDrawing === 'IC' || tipoDrawing === 'Conector') {
+        confirmBoxComponentCreation(padFinal, tipoDrawing);
         return;
       }
 
@@ -2225,6 +2282,59 @@ export default function VisorMapeoPCB({
     setAvisoHudInline({
       tipo: 'exito',
       texto: `🔌 Conector ${nombreSugerido} (${totalPines} pines) creado. Puedes vincularlo con la Bandeja FPC.`
+    });
+  };
+
+  // Creación en 1 paso de encapsulado IC (U) o Conector (J) para 2D/3D
+  const confirmBoxComponentCreation = (boxTemp, tipo) => {
+    if (!boxTemp) return;
+    const prefix = tipo === 'IC' ? 'U' : 'J';
+    const count = componentes.filter(c => c.tipo === tipo).length + 1;
+    const nombreSugerido = `${prefix}${1400 + count}`;
+    const pinSize = Math.max(6, Math.min(12, Math.round(Math.min(boxTemp.w, boxTemp.h) * 0.16)));
+
+    const nuevoComp = {
+      id: `${prefix.toLowerCase()}_${Date.now()}`,
+      nombre: nombreSugerido,
+      tipo,
+      cara: caraPlaca,
+      x: Math.round(boxTemp.x),
+      y: Math.round(boxTemp.y),
+      w: Math.round(boxTemp.w),
+      h: Math.round(boxTemp.h),
+      pads: [
+        {
+          id: '1',
+          netName: `${nombreSugerido}_P1`,
+          tipo: 'DATA',
+          x_rel: 4,
+          y_rel: 4,
+          w: pinSize,
+          h: pinSize,
+          valorSanoDiodo: '---',
+          valorSanoVoltio: '---',
+          valorSanoUa: '---',
+          valorSanoOhmio: '---',
+          valorActualDiodo: '---',
+          valorActualVoltio: '---',
+          valorActualUa: '---',
+          valorActualOhmio: '---'
+        }
+      ]
+    };
+
+    guardarSnapshotHistorial();
+    setComponentes(prev => [...prev, nuevoComp]);
+    setSelectedCompId(nuevoComp.id);
+    setSelectedPadId('1');
+    setSidebarAbierto(true);
+    setPad1Temp(null);
+    setPad2Temp(null);
+    setDrawingStep(0);
+    if (!dibujoContinuo) setTool('select');
+    setAvisoHudInline({
+      tipo: 'exito',
+      texto: `${tipo} ${nombreSugerido} creado. Puedes agregar pines con "+ Pin" o renombrarlo.`
     });
   };
 
@@ -4410,6 +4520,56 @@ export default function VisorMapeoPCB({
 
               <button
                 type="button"
+                onClick={() => cadFileInputRef.current && cadFileInputRef.current.click()}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '3px 8px',
+                  borderRadius: '5px',
+                  border: '1px solid #1f242d',
+                  backgroundColor: '#161920',
+                  color: '#cbd5e1',
+                  fontSize: '0.7rem',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+                title="Abrir archivo Boardview local (.bvr, .brd ASCII, .cad, .asc, .json)"
+              >
+                <Upload size={12} /> Abrir CAD
+              </button>
+
+              <button
+                type="button"
+                onClick={cargarPlacaDemo}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '3px 8px',
+                  borderRadius: '5px',
+                  border: '1px solid #1f242d',
+                  backgroundColor: '#161920',
+                  color: '#9ca3af',
+                  fontSize: '0.7rem',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+                title="Cargar placa móvil de demostración (SoC + PMIC + FPC + Pasivos)"
+              >
+                Demo
+              </button>
+
+              <input
+                ref={cadFileInputRef}
+                type="file"
+                accept=".bvr,.brd,.cad,.asc,.json"
+                style={{ display: 'none' }}
+                onChange={cargarArchivoCadLocal}
+              />
+
+              <button
+                type="button"
                 onClick={() => setModalExploradorSectores(true)}
                 style={{
                   display: 'inline-flex',
@@ -4553,8 +4713,8 @@ export default function VisorMapeoPCB({
             <Map size={18} /> BOARDVIEW PRO
           </span>
           {nombreModelo && (
-            <span style={{ fontSize: '0.78rem', padding: '3px 10px', borderRadius: '6px', background: '#111827', color: '#00ffff', fontWeight: 'bold', border: '1px solid #374151', letterSpacing: '0.03em' }}>
-              📱 {nombreModelo.toUpperCase()}
+            <span style={{ fontSize: '0.75rem', padding: '2px 9px', borderRadius: '5px', backgroundColor: '#161920', color: '#cbd5e1', fontWeight: 600, border: '1px solid #1f242d', letterSpacing: '0.02em' }}>
+              {nombreModelo}
             </span>
           )}
 
@@ -4563,15 +4723,14 @@ export default function VisorMapeoPCB({
             display: 'flex',
             alignItems: 'center',
             gap: '8px',
-            background: 'linear-gradient(135deg, #0b0f19, #111827)',
+            backgroundColor: '#111317',
             padding: '3px 8px',
-            borderRadius: '8px',
-            border: '1.5px solid #38bdf8',
-            boxShadow: '0 0 12px rgba(56, 189, 248, 0.2)'
+            borderRadius: '7px',
+            border: '1px solid #1f242d'
           }}>
             {/* Selector de Sector / Zona */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <span style={{ fontSize: '0.65rem', color: '#9ca3af', fontWeight: 'bold' }}>📍 SECTOR:</span>
+              <span style={{ fontSize: '0.65rem', color: '#8b92a5', fontWeight: 700 }}>SECTOR:</span>
               <select
                 value={sectorPlaca}
                 onChange={(e) => {
@@ -4583,43 +4742,43 @@ export default function VisorMapeoPCB({
                   }
                 }}
                 style={{
-                  background: '#111827',
-                  color: '#00ffff',
-                  border: '1px solid #374151',
+                  backgroundColor: '#161920',
+                  color: '#e5e7eb',
+                  border: '1px solid #1f242d',
                   borderRadius: '5px',
                   padding: '3px 8px',
-                  fontSize: '0.73rem',
-                  fontWeight: 'bold',
+                  fontSize: '0.72rem',
+                  fontWeight: 600,
                   cursor: 'pointer',
                   maxWidth: '185px'
                 }}
                 title="Seleccionar sector o sección de la placa base"
               >
-                <optgroup label="📐 VISTA GENERAL (MACRO)">
+                <optgroup label="VISTA GENERAL (MACRO)">
                   <option value="Placa Completa">
-                    📐 Placa Completa {sectores['Placa Completa']?.componentes?.length ? `(${sectores['Placa Completa'].componentes.length} SMD)` : ''}
+                    Placa Completa {sectores['Placa Completa']?.componentes?.length ? `(${sectores['Placa Completa'].componentes.length} SMD)` : ''}
                   </option>
                 </optgroup>
 
-                <optgroup label="🟢 SECTORES MAPEADOS EN ESTE MODELO">
+                <optgroup label="SECTORES MAPEADOS EN ESTE MODELO">
                   {sectoresDisponibles
                     .filter(sec => sec.nombre !== 'Placa Completa')
                     .map(sec => (
                       <option key={sec.nombre} value={sec.nombre}>
-                        🔍 {sec.nombre} (A: {sec.compsA} | B: {sec.compsB}{sec.hasImgA || sec.hasImgB ? ' · 📷' : ''})
+                        {sec.nombre} (A: {sec.compsA} | B: {sec.compsB})
                       </option>
                     ))}
                 </optgroup>
 
-                <optgroup label="➕ MAPEAR NUEVA SECCIÓN...">
+                <optgroup label="MAPEAR NUEVA SECCIÓN">
                   {SECTORES_PRESET
                     .filter(p => p !== 'Placa Completa' && !sectoresDisponibles.some(d => d.nombre === p))
                     .map(p => (
                       <option key={p} value={p}>
-                        ⚪ {p} (Sin mapear)
+                        {p} (Sin mapear)
                       </option>
                     ))}
-                  <option value="__custom__">✏️ + Escribir nuevo sector...</option>
+                  <option value="__custom__">+ Escribir nuevo sector...</option>
                 </optgroup>
               </select>
 
@@ -4654,7 +4813,7 @@ export default function VisorMapeoPCB({
             </div>
 
             {/* Selector de Cara integrado al sector activo */}
-            <div style={{ display: 'flex', background: '#0b0f19', padding: '2px', borderRadius: '6px', border: '1px solid #374151' }}>
+            <div style={{ display: 'flex', backgroundColor: '#090a0c', padding: '2px', borderRadius: '6px', border: '1px solid #1f242d' }}>
               <button
                 type="button"
                 onClick={() => {
@@ -4665,22 +4824,20 @@ export default function VisorMapeoPCB({
                 }}
                 style={{
                   padding: '3px 8px',
-                  borderRadius: '5px',
+                  borderRadius: '4px',
                   border: 'none',
-                  background: caraPlaca === 'A' ? 'linear-gradient(135deg, #2563eb, #3b82f6)' : 'transparent',
-                  color: caraPlaca === 'A' ? '#ffffff' : '#9ca3af',
-                  fontWeight: 'bold',
-                  fontSize: '0.72rem',
+                  backgroundColor: caraPlaca === 'A' ? '#1f2937' : 'transparent',
+                  color: caraPlaca === 'A' ? '#f3f4f6' : '#8b92a5',
+                  fontWeight: 600,
+                  fontSize: '0.71rem',
                   cursor: 'pointer',
                   display: 'flex',
                   alignItems: 'center',
-                  gap: '4px',
-                  boxShadow: caraPlaca === 'A' ? '0 0 8px rgba(59,130,246,0.6)' : 'none',
-                  transition: 'all 0.15s'
+                  gap: '4px'
                 }}
                 title={`Ver Cara A del sector "${sectorPlaca}"`}
               >
-                🅰️ Cara A {sectorActivoInfo.compsA > 0 ? `(${sectorActivoInfo.compsA})` : ''} {sectorActivoInfo.hasImgA ? '📷' : ''}
+                Cara A {sectorActivoInfo.compsA > 0 ? `(${sectorActivoInfo.compsA})` : ''}
               </button>
               <button
                 type="button"
@@ -4692,22 +4849,20 @@ export default function VisorMapeoPCB({
                 }}
                 style={{
                   padding: '3px 8px',
-                  borderRadius: '5px',
+                  borderRadius: '4px',
                   border: 'none',
-                  background: caraPlaca === 'B' ? 'linear-gradient(135deg, #7c3aed, #8b5cf6)' : 'transparent',
-                  color: caraPlaca === 'B' ? '#ffffff' : '#9ca3af',
-                  fontWeight: 'bold',
-                  fontSize: '0.72rem',
+                  backgroundColor: caraPlaca === 'B' ? '#1f2937' : 'transparent',
+                  color: caraPlaca === 'B' ? '#f3f4f6' : '#8b92a5',
+                  fontWeight: 600,
+                  fontSize: '0.71rem',
                   cursor: 'pointer',
                   display: 'flex',
                   alignItems: 'center',
-                  gap: '4px',
-                  boxShadow: caraPlaca === 'B' ? '0 0 8px rgba(139,92,246,0.6)' : 'none',
-                  transition: 'all 0.15s'
+                  gap: '4px'
                 }}
                 title={`Ver Cara B del sector "${sectorPlaca}"`}
               >
-                🅱️ Cara B {sectorActivoInfo.compsB > 0 ? `(${sectorActivoInfo.compsB})` : ''} {sectorActivoInfo.hasImgB ? '📷' : ''}
+                Cara B {sectorActivoInfo.compsB > 0 ? `(${sectorActivoInfo.compsB})` : ''}
               </button>
             </div>
 
@@ -4765,41 +4920,41 @@ export default function VisorMapeoPCB({
 
           <div style={styles.divider} />
 
-          {/* Selector de Modo: Solo Ver | Diagnóstico | Estudio */}
-          <div style={{ display: 'flex', background: '#0b0f19', padding: '2px', borderRadius: '8px', border: '1px solid #374151' }}>
+          {/* Selector de Modo: Consulta | Diagnóstico | Estudio */}
+          <div style={{ display: 'flex', backgroundColor: '#090a0c', padding: '2px', borderRadius: '6px', border: '1px solid #1f242d' }}>
             <button
               type="button"
               onClick={() => cambiarModoOperacion('vista')}
               style={{
                 padding: '4px 9px',
-                borderRadius: '6px',
+                borderRadius: '4px',
                 border: 'none',
-                background: esModoVista ? 'linear-gradient(135deg, #0891b2, #06b6d4)' : 'transparent',
-                color: esModoVista ? '#04121d' : '#9ca3af',
-                fontWeight: 'bold',
+                backgroundColor: esModoVista ? '#1f242d' : 'transparent',
+                color: esModoVista ? '#f3f4f6' : '#8b92a5',
+                fontWeight: 600,
                 fontSize: '0.7rem',
                 cursor: 'pointer'
               }}
-              title="Vista Consulta: placa al 100% sin menús ni formularios de edición (pasa el mouse sobre un pad para ver las 4 escalas)"
+              title="Vista Consulta: interfaz técnica de solo lectura"
             >
-              🔍 Consulta
+              Consulta
             </button>
             <button
               type="button"
               onClick={() => cambiarModoOperacion('diagnostico')}
               style={{
                 padding: '4px 9px',
-                borderRadius: '6px',
+                borderRadius: '4px',
                 border: 'none',
-                background: esModoDiagnostico ? 'linear-gradient(135deg, #0284c7, #38bdf8)' : 'transparent',
-                color: esModoDiagnostico ? '#04121d' : '#9ca3af',
-                fontWeight: 'bold',
+                backgroundColor: esModoDiagnostico ? '#162032' : 'transparent',
+                color: esModoDiagnostico ? '#93c5fd' : '#8b92a5',
+                fontWeight: 600,
                 fontSize: '0.7rem',
                 cursor: 'pointer'
               }}
-              title="Modo Diagnóstico: protege la plantilla Golden y mide con multímetro USB / teclado"
+              title="Modo Diagnóstico: protege la plantilla de referencia y mide con multímetro USB"
             >
-              🩺 Diagnóstico
+              Diagnóstico
             </button>
             {puedeEditar && (
               <button
@@ -4807,17 +4962,17 @@ export default function VisorMapeoPCB({
                 onClick={() => cambiarModoOperacion('mapeo')}
                 style={{
                   padding: '4px 9px',
-                  borderRadius: '6px',
+                  borderRadius: '4px',
                   border: 'none',
-                  background: puedeEditarMapa ? 'linear-gradient(135deg, #059669, #10b981)' : 'transparent',
-                  color: puedeEditarMapa ? '#ffffff' : '#9ca3af',
-                  fontWeight: 'bold',
+                  backgroundColor: puedeEditarMapa ? '#0d231c' : 'transparent',
+                  color: puedeEditarMapa ? '#34d399' : '#8b92a5',
+                  fontWeight: 600,
                   fontSize: '0.7rem',
                   cursor: 'pointer'
                 }}
-                title="Estudio de Edición: dibuja SMD, Peine FPC, sube fotos y guarda en la nube"
+                title="Estudio de Edición: dibuja SMD, ICs, Peine FPC, sube fotos y guarda en la nube"
               >
-                🛠️ Estudio
+                Estudio
               </button>
             )}
           </div>
@@ -5017,14 +5172,16 @@ export default function VisorMapeoPCB({
               <span style={{ fontSize: '0.7rem', color: '#fbbf24', fontWeight: 'bold' }}>Dibujar:</span>
               <div style={{ display: 'flex', gap: '3px', flexWrap: 'wrap' }}>
                 {[
-                  { id: 'Capacitor', label: '⚡ Cap (C)', desc: '2 Pines - Filtro Pad 2 GND', color: '#38bdf8' },
-                  { id: 'Bobina', label: '🌀 Bobina (L)', desc: '2 Pines - Serie (Sin GND)', color: '#10b981' },
-                  { id: 'Diodo', label: '🔺 Diodo (D)', desc: '2 Pines - Serie Ánodo/Cátodo', color: '#f59e0b' },
-                  { id: 'Resistencia', label: '🟣 Res (R)', desc: '2 Pines - Serie (Sin GND)', color: '#c084fc' },
-                  { id: 'Pin_FPC', label: '📍 Pin FPC', desc: '1 Solo Pin Rectangular', color: '#06b6d4' },
-                  { id: 'Peine_FPC', label: '🔌 Peine FPC', desc: 'Genera conector completo (1 o 2 filas) arrastrando un rectángulo', color: '#2dd4bf' },
-                  { id: 'TestPoint', label: '⭕ TestPoint', desc: '1 Solo Pin Circular (Punto dorado)', color: '#eab308' },
-                  { id: 'Transistor', label: '🔲 Trans (Q)', desc: '3 Pines (SOT-23 / 2E)', color: '#ec4899' }
+                  { id: 'Capacitor', label: 'Cap (C)', desc: '2 Pines - Filtro Pad 2 GND', color: '#60a5fa' },
+                  { id: 'Bobina', label: 'Bobina (L)', desc: '2 Pines - Serie (Sin GND)', color: '#34d399' },
+                  { id: 'Diodo', label: 'Diodo (D)', desc: '2 Pines - Serie Ánodo/Cátodo', color: '#f59e0b' },
+                  { id: 'Resistencia', label: 'Res (R)', desc: '2 Pines - Serie (Sin GND)', color: '#c084fc' },
+                  { id: 'IC', label: 'IC (U)', desc: 'Encapsulado de Circuito Integrado (1 paso)', color: '#94a3b8' },
+                  { id: 'Conector', label: 'Conector (J)', desc: 'Cuerpo de Conector (1 paso)', color: '#38bdf8' },
+                  { id: 'Pin_FPC', label: 'Pin FPC', desc: '1 Solo Pin Rectangular', color: '#06b6d4' },
+                  { id: 'Peine_FPC', label: 'Peine FPC', desc: 'Genera conector completo (1 o 2 filas)', color: '#2dd4bf' },
+                  { id: 'TestPoint', label: 'TestPoint', desc: '1 Solo Pin Circular', color: '#eab308' },
+                  { id: 'Transistor', label: 'Trans (Q)', desc: '3 Pines (SOT-23 / 2E)', color: '#ec4899' }
                 ].map(item => {
                   const isSel = tipoDrawing === item.id;
                   return (
@@ -6654,16 +6811,18 @@ export default function VisorMapeoPCB({
                       tipoDrawing === 'Resistencia' ? '🟣 Resistencia (R) — Serie' :
                         tipoDrawing === 'Pin_FPC' ? '📍 Pin FPC (J) — 1 Solo Pin Rectangular' :
                           tipoDrawing === 'Peine_FPC' ? `🔌 Peine FPC (${peineFpcPines} pines · ${peineFpcFilas} fila${peineFpcFilas > 1 ? 's' : ''})` :
-                            tipoDrawing === 'TestPoint' ? '⭕ Test Point (TP) — 1 Solo Pin Circular' :
-                              tipoDrawing === 'Transistor' ? '🔲 Transistor (Q) — 3 Pines (SOT-23 / 2E)' :
-                                '⚡ Capacitor (C) — Filtro GND'
+                            tipoDrawing === 'IC' ? 'IC (U) — Arrastra sobre el integrado' :
+                              tipoDrawing === 'Conector' ? 'Conector (J) — Arrastra sobre el conector' :
+                                tipoDrawing === 'TestPoint' ? 'Test Point (TP) — 1 Solo Pin Circular' :
+                                  tipoDrawing === 'Transistor' ? 'Transistor (Q) — 3 Pines (SOT-23 / 2E)' :
+                                    'Capacitor (C) — Filtro GND'
                 }
               </span>
               <span style={{ fontSize: '0.78rem', color: '#e2e8f0' }}>
                 {tipoDrawing === 'Peine_FPC' ? (
-                  drawingStep === 0 ? '👉 Arrastra un rectángulo cubriendo el conector FPC en la foto' : '👉 Suelta el mouse para generar todos los pines auto-numerados'
-                ) : (tipoDrawing === 'Pin_FPC' || tipoDrawing === 'TestPoint') ? (
-                  drawingStep === 0 ? `👉 Haz clic o arrastra sobre el punto dorado${dibujoContinuo ? ' (Modo Ráfaga activo)' : ''}` : '👉 Suelta el mouse para fijar el Pin'
+                  drawingStep === 0 ? 'Arrastra un rectángulo cubriendo el conector FPC en la foto' : 'Suelta el mouse para generar todos los pines auto-numerados'
+                ) : (tipoDrawing === 'IC' || tipoDrawing === 'Conector' || tipoDrawing === 'Pin_FPC' || tipoDrawing === 'TestPoint') ? (
+                  drawingStep === 0 ? `Haz clic o arrastra sobre el ${tipoDrawing === 'IC' ? 'integrado' : (tipoDrawing === 'Conector' ? 'conector' : 'punto')}${dibujoContinuo ? ' (Ráfaga activa)' : ''}` : 'Suelta el mouse para fijar'
                 ) : (
                   <>
                     {drawingStep === 0 && '👉 Paso 1: Arrastra sobre el 1er Pad'}
@@ -6791,6 +6950,18 @@ export default function VisorMapeoPCB({
 
             <g transform={`translate(${posicion.x}, ${posicion.y}) scale(${zoom})${esModoVista && espejoHorizontal ? ` translate(${placaSize.w}, 0) scale(-1, 1)` : ''}`}>
 
+              {/* CONTORNO VECTORIAL DE PLACA CAD (Cuando se carga .bvr / .brd / .cad / Demo) */}
+              {cadOutline.length > 2 && (
+                <polygon
+                  points={cadOutline.map(pt => `${pt.x},${pt.y}`).join(' ')}
+                  fill="#181b22"
+                  stroke="#a38452"
+                  strokeWidth="1.5"
+                  vectorEffect="non-scaling-stroke"
+                  style={{ pointerEvents: 'none' }}
+                />
+              )}
+
               {/* CAPA 1: IMAGEN DE PLACA (CARA A / CARA B) */}
               {showPlaca && activeImgPlacaUrl && (
                 <g>
@@ -6896,6 +7067,38 @@ export default function VisorMapeoPCB({
                       }
                     }}
                   >
+                    {/* Encapsulado visual para IC (U) y Conector (J) */}
+                    {(comp.tipo === 'IC' || comp.tipo === 'Conector') && (
+                      <g style={{ pointerEvents: tool === 'select' ? 'move' : 'default' }}>
+                        <rect
+                          x={comp.x}
+                          y={comp.y}
+                          width={comp.w}
+                          height={comp.h}
+                          rx="2"
+                          fill={comp.tipo === 'IC' ? 'rgba(20, 23, 30, 0.72)' : 'rgba(24, 28, 36, 0.65)'}
+                          stroke={isSelected ? '#ef4444' : '#64748b'}
+                          strokeWidth={isSelected ? '1.6' : '1'}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                        <text
+                          x={comp.x + comp.w / 2}
+                          y={comp.y + comp.h / 2 + 3}
+                          textAnchor="middle"
+                          fill="#e5e7eb"
+                          style={{
+                            fontFamily: "Consolas, 'JetBrains Mono', monospace",
+                            fontSize: `${Math.max(6, Math.min(14, Math.min(comp.w, comp.h) * 0.24))}px`,
+                            fontWeight: 'bold',
+                            pointerEvents: 'none',
+                            userSelect: 'none'
+                          }}
+                        >
+                          {comp.nombre}
+                        </text>
+                      </g>
+                    )}
+
                     {/* Contorno perimetral opcional (Solo activo si el usuario marca "Bordes SMD") */}
                     {showHitbox && (
                       <rect
@@ -7981,7 +8184,7 @@ export default function VisorMapeoPCB({
                       >
                         {TIPOS_COMPONENTE.map(t => (
                           <option key={t} value={t}>
-                            {t === 'Bobina' ? '🌀 Bobina (L)' : (t === 'Capacitor' ? '⚡ Capacitor (C)' : (t === 'Resistencia' ? '🟣 Resistencia (R)' : (t === 'Diodo' ? '🔺 Diodo (D)' : (t === 'Pin_FPC' ? '📍 Pin FPC (J)' : (t === 'TestPoint' ? '⭕ Test Point (TP)' : '🔲 Transistor (Q)')))))}
+                            {t === 'Bobina' ? 'Bobina (L)' : (t === 'Capacitor' ? 'Capacitor (C)' : (t === 'Resistencia' ? 'Resistencia (R)' : (t === 'Diodo' ? 'Diodo (D)' : (t === 'IC' ? 'IC (U)' : (t === 'Conector' ? 'Conector (J)' : (t === 'Pin_FPC' ? 'Pin FPC (J)' : (t === 'TestPoint' ? 'Test Point (TP)' : 'Transistor (Q)')))))))}
                           </option>
                         ))}
                       </select>
