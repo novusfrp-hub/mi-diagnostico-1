@@ -3,10 +3,19 @@ import {
   Save, Trash2, Plus, Move, ZoomIn, ZoomOut, Layers, Maximize2,
   Settings, Edit, Edit3, Play, HelpCircle, Activity, Check, AlertTriangle,
   Map, Eye, EyeOff, Clipboard, RefreshCw, ChevronRight, ChevronLeft, CheckCircle2,
-  Image as ImageIcon, Upload, RotateCcw, X, Link, Search, RotateCw, Lock, Zap, ArrowLeftRight, Tag, Gauge, FolderOpen, MousePointer, Usb
+  Image as ImageIcon, Upload, RotateCcw, X, Link, Search, RotateCw, Lock, Zap, ArrowLeftRight, Tag, Gauge, FolderOpen, MousePointer, Usb,
+  Palette, PanelRight, Crosshair, FlipHorizontal, Grid
 } from 'lucide-react';
 import SelectorTipoLinea from './SelectorTipoLinea';
 import BandejaPinesFPC from './BandejaPinesFPC';
+import ModalColoresLineas from './boardview/ModalColoresLineas';
+import InspectorConsultaPro from './boardview/InspectorConsultaPro';
+import {
+  cargarTemaColoresLineas,
+  obtenerColorSemanticoPad,
+  COLOR_SELECCION_RESERVADO,
+  COLOR_GND_RESERVADO
+} from '../utils/lineColorTheme';
 import BoardviewRatsnest, {
   normalizarConfigRutaNet,
   crearEdgeKey,
@@ -720,6 +729,29 @@ export default function VisorMapeoPCB({
   const modalAyudaAbiertoRef = useRef(false);
   const panDownPosRef = useRef(null);
   const esModoVistaRef = useRef(esModoVista);
+  const searchInputRef = useRef(null);
+  const statusCoordsRef = useRef(null);
+  const padsLineaActivaRef = useRef([]);
+  const navegarPadLineaRef = useRef(null);
+
+  // Estados exclusivos de Modo Consulta IDE
+  const [modalColoresAbierto, setModalColoresAbierto] = useState(false);
+  const [themeColores, setThemeColores] = useState(() => cargarTemaColoresLineas());
+  const [inspectorConsultaAbierto, setInspectorConsultaAbierto] = useState(true);
+  const [mostrarBusesColores, setMostrarBusesColores] = useState(true);
+  const [mostrarGridConsulta, setMostrarGridConsulta] = useState(false);
+  const [mostrarValoresPads, setMostrarValoresPads] = useState(false);
+  const [espejoHorizontal, setEspejoHorizontal] = useState(false);
+  const [layoutConsulta, setLayoutConsulta] = useState('placa'); // 'placa' | 'placa_esquema' | 'esquema'
+
+  useEffect(() => {
+    const onThemeUpdate = (ev) => {
+      if (ev?.detail) setThemeColores(ev.detail);
+      else setThemeColores(cargarTemaColoresLineas());
+    };
+    window.addEventListener('mhs-colores-lineas-actualizados', onThemeUpdate);
+    return () => window.removeEventListener('mhs-colores-lineas-actualizados', onThemeUpdate);
+  }, []);
 
   useEffect(() => { puedeEditarMapaRef.current = puedeEditarMapa; }, [puedeEditarMapa]);
   useEffect(() => { modoConectarPistasRef.current = modoConectarPistas; }, [modoConectarPistas]);
@@ -805,6 +837,15 @@ export default function VisorMapeoPCB({
       if (e.key === 'Shift' || e.key === 'Control') {
         setIsShiftDown(true);
       }
+      // Ctrl + K: Enfocar buscador omnibox
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
+        e.preventDefault();
+        if (searchInputRef.current) {
+          searchInputRef.current.focus();
+          searchInputRef.current.select();
+        }
+        return;
+      }
       // Ctrl + S: Guardar Boardview manualmente
       if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
         e.preventDefault();
@@ -844,10 +885,18 @@ export default function VisorMapeoPCB({
       if (document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA' && document.activeElement.tagName !== 'SELECT') {
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
-          if (retrocederRef.current) retrocederRef.current();
+          if (esModoVistaRef.current && padsLineaActivaRef.current.length > 1 && navegarPadLineaRef.current) {
+            navegarPadLineaRef.current(-1);
+          } else if (retrocederRef.current) {
+            retrocederRef.current();
+          }
         } else if (e.key === 'ArrowRight') {
           e.preventDefault();
-          if (avanzarRef.current) avanzarRef.current();
+          if (esModoVistaRef.current && padsLineaActivaRef.current.length > 1 && navegarPadLineaRef.current) {
+            navegarPadLineaRef.current(1);
+          } else if (avanzarRef.current) {
+            avanzarRef.current();
+          }
         }
       }
       // ESC: Cancela modal ayuda, modo conectar pistas, estampado, medición guiada, bandeja FPC o dibujo
@@ -1848,6 +1897,9 @@ export default function VisorMapeoPCB({
   const handleMouseMove = (e) => {
     const coords = getCanvasCoords(e);
     lastMouseCanvasPosRef.current = { x: coords.x, y: coords.y };
+    if (statusCoordsRef.current) {
+      statusCoordsRef.current.textContent = `x ${coords.x.toFixed(1)} · y ${coords.y.toFixed(1)}`;
+    }
 
     if (isPanning) {
       setPosicion({
@@ -2410,6 +2462,98 @@ export default function VisorMapeoPCB({
     return componentes.flatMap(c => c.pads.filter(p => normalizarNetName(p.netName) === netNorm));
   }, [componentes, activeNetName]);
 
+  // Lista ordenada de { comp, pad } para navegar la línea activa en Modo Consulta
+  const padsLineaActivaLista = useMemo(() => {
+    if (!activeNetName || !esRedPropagable(activeNetName)) return [];
+    const netNorm = normalizarNetName(activeNetName);
+    const lista = [];
+    componentes.forEach(c => {
+      (c.pads || []).forEach(p => {
+        if (normalizarNetName(p.netName) === netNorm) {
+          lista.push({ comp: c, pad: p });
+        }
+      });
+    });
+    return lista;
+  }, [componentes, activeNetName]);
+
+  const idxPadEnLinea = useMemo(() => {
+    if (!selectedCompId || !selectedPadId) return -1;
+    return padsLineaActivaLista.findIndex(
+      item => item.comp.id === selectedCompId && item.pad.id === selectedPadId
+    );
+  }, [padsLineaActivaLista, selectedCompId, selectedPadId]);
+
+  const seleccionarPadYNavegar = useCallback((comp, pad) => {
+    if (!comp || !pad) return;
+    if (comp.cara && comp.cara !== caraPlaca) {
+      setCaraPlaca(comp.cara);
+    }
+    setSelectedCompId(comp.id);
+    setSelectedPadId(pad.id);
+    if (!esModoVista) setSidebarAbierto(true);
+    const svg = svgRef.current;
+    if (!svg) return;
+    const rect = svg.getBoundingClientRect();
+    const cw = rect.width || 800;
+    const ch = rect.height || 600;
+    const targetZoom = Math.max(1.8, zoomRef.current);
+    const padCx = comp.x + pad.x_rel + pad.w / 2;
+    const padCy = comp.y + pad.y_rel + pad.h / 2;
+    setZoom(targetZoom);
+    setPosicion({
+      x: cw / 2 - padCx * targetZoom,
+      y: ch / 2 - padCy * targetZoom
+    });
+  }, [caraPlaca, esModoVista]);
+
+  const verTodaLaLinea = useCallback((listaPads) => {
+    const items = (listaPads && listaPads.length > 0) ? listaPads : padsLineaActivaLista;
+    if (!items || items.length === 0) return;
+    const enCaraActual = items.filter(it => (it.comp.cara || 'A') === caraPlaca);
+    const targetItems = enCaraActual.length > 0 ? enCaraActual : items;
+    if (enCaraActual.length === 0 && targetItems[0]?.comp?.cara) {
+      setCaraPlaca(targetItems[0].comp.cara);
+    }
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    targetItems.forEach(({ comp, pad }) => {
+      const px = comp.x + pad.x_rel;
+      const py = comp.y + pad.y_rel;
+      if (px < minX) minX = px;
+      if (py < minY) minY = py;
+      if (px + pad.w > maxX) maxX = px + pad.w;
+      if (py + pad.h > maxY) maxY = py + pad.h;
+    });
+    const svg = svgRef.current;
+    if (!svg || !Number.isFinite(minX)) return;
+    const rect = svg.getBoundingClientRect();
+    const cw = rect.width || 800;
+    const ch = rect.height || 600;
+    const bw = Math.max(60, maxX - minX);
+    const bh = Math.max(60, maxY - minY);
+    const margin = 0.72;
+    const nextZoom = Math.max(0.25, Math.min(4, Math.min((cw * margin) / bw, (ch * margin) / bh)));
+    const midX = (minX + maxX) / 2;
+    const midY = (minY + maxY) / 2;
+    setZoom(nextZoom);
+    setPosicion({
+      x: cw / 2 - midX * nextZoom,
+      y: ch / 2 - midY * nextZoom
+    });
+  }, [padsLineaActivaLista, caraPlaca]);
+
+  const navegarPadLinea = useCallback((delta) => {
+    const total = padsLineaActivaLista.length;
+    if (total < 2) return;
+    const baseIdx = idxPadEnLinea >= 0 ? idxPadEnLinea : 0;
+    const nextIdx = (baseIdx + delta + total) % total;
+    const target = padsLineaActivaLista[nextIdx];
+    if (target) seleccionarPadYNavegar(target.comp, target.pad);
+  }, [padsLineaActivaLista, idxPadEnLinea, seleccionarPadYNavegar]);
+
+  useEffect(() => { padsLineaActivaRef.current = padsLineaActivaLista; }, [padsLineaActivaLista]);
+  useEffect(() => { navegarPadLineaRef.current = navegarPadLinea; }, [navegarPadLinea]);
+
   // Lista ordenada de pads medibles en la cara activa (excluye GND y NC)
   const padsMediblesCaraActual = useMemo(() => {
     const lista = [];
@@ -2458,8 +2602,20 @@ export default function VisorMapeoPCB({
   // Evaluar color de pad (100% independiente: lee estrictamente los valores guardados en este pad)
   const obtenerColorDePad = (pad, compId) => {
     if (!pad) return '#d4af37';
-    if (pad.tipo === 'GND' || pad.netName === 'GND') return '#4b5563';
+    if (pad.tipo === 'GND' || pad.netName === 'GND') return COLOR_GND_RESERVADO;
     if (pad.tipo === 'NC' || pad.netName === 'NC') return '#1e3a8a';
+
+    // En Modo Consulta IDE: Rojo coral (#ef4444) reservado exclusivamente para selección activa
+    if (esModoVista) {
+      const esSelExacto = compId === selectedCompId && pad.id === selectedPadId;
+      const esMismaRed = activeNetName && esRedPropagable(activeNetName) &&
+        normalizarNetName(pad.netName) === normalizarNetName(activeNetName);
+      if (esSelExacto || esMismaRed) return COLOR_SELECCION_RESERVADO;
+      if (mostrarBusesColores) {
+        return obtenerColorSemanticoPad(pad.netName || pad.tipo, pad, themeColores);
+      }
+      return '#b89758';
+    }
 
     const catInfo = obtenerCategoriaInfo(pad.netName || pad.tipo, pad);
     const colorBaseRed = catInfo.color;
@@ -2956,8 +3112,11 @@ export default function VisorMapeoPCB({
     return componentes.filter(c =>
       c.nombre.toLowerCase().includes(q) ||
       c.tipo.toLowerCase().includes(q) ||
-      c.pads.some(p => p.netName.toLowerCase().includes(q))
-    ).slice(0, 8);
+      c.pads.some(p =>
+        (p.netName || '').toLowerCase().includes(q) ||
+        `${c.nombre}.${p.id}`.toLowerCase().includes(q)
+      )
+    ).slice(0, 10);
   }, [componentes, busqueda]);
 
   const renderTextosInteligentes = (comp) => {
@@ -3892,8 +4051,502 @@ export default function VisorMapeoPCB({
   }, [listaSectoresRegistrados, sectorPlaca, componentes, activeImgPlacaUrl, imgPlacaCaraBUrl]);
 
   return (
-    <div style={{ ...styles.container, ...(fullscreen ? { borderRadius: 0, border: 'none' } : {}) }}>
-      {/* 1. BARRA SUPERIOR: HERRAMIENTAS, ESCALAS, AUTOHOLD Y BÚSQUEDA */}
+    <div style={{
+      ...styles.container,
+      ...(esModoVista ? { backgroundColor: '#090a0c', borderColor: '#1f242d', boxShadow: 'none' } : {}),
+      ...(fullscreen ? { borderRadius: 0, border: 'none' } : {})
+    }}>
+      {/* 1. BARRA SUPERIOR: ESTÁNDAR IDE MATE EN MODO CONSULTA | COMPLETA EN DIAGNÓSTICO/ESTUDIO */}
+      {esModoVista ? (
+        <>
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '10px',
+            padding: '0 12px',
+            height: '40px',
+            backgroundColor: '#111317',
+            borderBottom: '1px solid #1f242d',
+            flexShrink: 0
+          }}>
+            {/* Izquierda: Identidad + Modelo + Conmutador de Modos */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#e5e7eb', display: 'inline-flex', alignItems: 'center', gap: '6px', letterSpacing: '0.01em' }}>
+                <Map size={14} color="#60a5fa" /> Boardview
+              </span>
+              {nombreModelo && (
+                <span style={{
+                  fontSize: '0.72rem',
+                  padding: '2px 8px',
+                  borderRadius: '5px',
+                  backgroundColor: '#161920',
+                  color: '#cbd5e1',
+                  fontWeight: 600,
+                  border: '1px solid #1f242d',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  maxWidth: '190px'
+                }}>
+                  {nombreModelo}
+                </span>
+              )}
+
+              <div style={{ display: 'flex', backgroundColor: '#090a0c', padding: '2px', borderRadius: '6px', border: '1px solid #1f242d' }}>
+                <button
+                  type="button"
+                  onClick={() => cambiarModoOperacion('vista')}
+                  style={{
+                    padding: '3px 9px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    backgroundColor: '#1f242d',
+                    color: '#f3f4f6',
+                    fontWeight: 600,
+                    fontSize: '0.71rem',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Consulta
+                </button>
+                <button
+                  type="button"
+                  onClick={() => cambiarModoOperacion('diagnostico')}
+                  style={{
+                    padding: '3px 9px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    color: '#8b92a5',
+                    fontWeight: 600,
+                    fontSize: '0.71rem',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Diagnóstico
+                </button>
+                {puedeEditar && (
+                  <button
+                    type="button"
+                    onClick={() => cambiarModoOperacion('mapeo')}
+                    style={{
+                      padding: '3px 9px',
+                      borderRadius: '4px',
+                      border: 'none',
+                      backgroundColor: 'transparent',
+                      color: '#8b92a5',
+                      fontWeight: 600,
+                      fontSize: '0.71rem',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Estudio
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Centro: Omnibox Ctrl+K */}
+            <div style={{ position: 'relative', flex: '1 1 260px', maxWidth: '380px' }}>
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                backgroundColor: '#090a0c',
+                border: '1px solid #1f242d',
+                borderRadius: '6px',
+                padding: '3px 8px'
+              }}>
+                <Search size={13} color="#6b7280" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  placeholder="Buscar componente, pad o línea (U1425, PP_VDD...)"
+                  value={busqueda}
+                  onChange={(e) => { setBusqueda(e.target.value); setMostrarResultadosBusqueda(true); }}
+                  onFocus={() => setMostrarResultadosBusqueda(true)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && resultadosBusqueda.length > 0) {
+                      centrarEnComponente(resultadosBusqueda[0]);
+                    } else if (e.key === 'Escape') {
+                      setMostrarResultadosBusqueda(false);
+                      searchInputRef.current?.blur();
+                    }
+                  }}
+                  style={{
+                    backgroundColor: 'transparent',
+                    border: 'none',
+                    color: '#e5e7eb',
+                    fontSize: '0.74rem',
+                    outline: 'none',
+                    width: '100%',
+                    fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif"
+                  }}
+                />
+                {busqueda ? (
+                  <button
+                    type="button"
+                    onClick={() => { setBusqueda(''); setMostrarResultadosBusqueda(false); }}
+                    style={{ background: 'none', border: 'none', color: '#6b7280', cursor: 'pointer', padding: 0, display: 'flex' }}
+                  >
+                    <X size={12} />
+                  </button>
+                ) : (
+                  <span style={{
+                    fontSize: '0.62rem',
+                    color: '#6b7280',
+                    backgroundColor: '#161920',
+                    border: '1px solid #1f242d',
+                    borderRadius: '4px',
+                    padding: '1px 5px',
+                    fontFamily: "Consolas, 'JetBrains Mono', monospace",
+                    whiteSpace: 'nowrap'
+                  }}>
+                    Ctrl K
+                  </span>
+                )}
+              </div>
+
+              {mostrarResultadosBusqueda && resultadosBusqueda.length > 0 && (
+                <div style={{
+                  ...styles.searchResultsDropdown,
+                  width: '100%',
+                  backgroundColor: '#111317',
+                  border: '1px solid #1f242d',
+                  boxShadow: '0 8px 24px rgba(0,0,0,0.6)'
+                }}>
+                  {resultadosBusqueda.map(c => (
+                    <div
+                      key={c.id}
+                      onClick={() => centrarEnComponente(c)}
+                      style={{ ...styles.searchResultItem, borderBottom: '1px solid #1a1e26' }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong style={{ color: '#f3f4f6', fontFamily: "Consolas, 'JetBrains Mono', monospace", fontSize: '0.76rem' }}>{c.nombre}</strong>
+                        <span style={{ fontSize: '0.66rem', color: '#8b92a5' }}>{c.tipo} · Cara {c.cara || 'A'}</span>
+                      </div>
+                      <div style={{ fontSize: '0.66rem', color: '#6b7280', fontFamily: "Consolas, 'JetBrains Mono', monospace", overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {c.pads.map(p => p.netName).join(' · ')}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Derecha: Split View (Placa+Esquema | Placa | Esquema) + Inspector + Cerrar */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <div style={{ display: 'flex', backgroundColor: '#090a0c', padding: '2px', borderRadius: '6px', border: '1px solid #1f242d' }}>
+                <button
+                  type="button"
+                  onClick={() => setLayoutConsulta('placa_esquema')}
+                  style={{
+                    padding: '3px 8px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    backgroundColor: layoutConsulta === 'placa_esquema' ? '#1f242d' : 'transparent',
+                    color: layoutConsulta === 'placa_esquema' ? '#f3f4f6' : '#8b92a5',
+                    fontSize: '0.7rem',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Placa + esquema
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayoutConsulta('placa')}
+                  style={{
+                    padding: '3px 8px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    backgroundColor: layoutConsulta === 'placa' ? '#1f242d' : 'transparent',
+                    color: layoutConsulta === 'placa' ? '#f3f4f6' : '#8b92a5',
+                    fontSize: '0.7rem',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Placa
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayoutConsulta('esquema')}
+                  style={{
+                    padding: '3px 8px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    backgroundColor: layoutConsulta === 'esquema' ? '#1f242d' : 'transparent',
+                    color: layoutConsulta === 'esquema' ? '#f3f4f6' : '#8b92a5',
+                    fontSize: '0.7rem',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Esquema
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setInspectorConsultaAbierto(prev => !prev)}
+                style={{
+                  padding: '4px 7px',
+                  borderRadius: '6px',
+                  border: '1px solid #1f242d',
+                  backgroundColor: inspectorConsultaAbierto ? '#1a2232' : '#161920',
+                  color: inspectorConsultaAbierto ? '#60a5fa' : '#8b92a5',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center'
+                }}
+                title="Mostrar / ocultar inspector derecho"
+              >
+                <PanelRight size={14} />
+              </button>
+
+              {onCerrar && (
+                <button
+                  type="button"
+                  onClick={onCerrar}
+                  style={{
+                    padding: '4px 7px',
+                    borderRadius: '6px',
+                    border: '1px solid #1f242d',
+                    backgroundColor: '#161920',
+                    color: '#9ca3af',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center'
+                  }}
+                  title="Cerrar visor"
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Sub-barra limpia del viewport en Modo Consulta */}
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            padding: '0 12px',
+            height: '34px',
+            backgroundColor: '#0d0f13',
+            borderBottom: '1px solid #1f242d',
+            flexShrink: 0,
+            flexWrap: 'wrap'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <select
+                value={sectorPlaca}
+                onChange={(e) => cambiarSector(e.target.value)}
+                style={{
+                  backgroundColor: '#161920',
+                  color: '#e5e7eb',
+                  border: '1px solid #1f242d',
+                  borderRadius: '5px',
+                  padding: '2px 8px',
+                  fontSize: '0.72rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  maxWidth: '210px'
+                }}
+                title="Seleccionar sector de la placa"
+              >
+                {sectoresDisponibles.map(sec => (
+                  <option key={sec.nombre} value={sec.nombre}>
+                    {sec.nombre} ({sec.compsTotal})
+                  </option>
+                ))}
+              </select>
+
+              <div style={{ display: 'flex', backgroundColor: '#090a0c', padding: '2px', borderRadius: '5px', border: '1px solid #1f242d' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCaraPlaca('A');
+                    const compA = componentes.find(c => (c.cara || 'A') === 'A');
+                    if (compA) { setSelectedCompId(compA.id); setSelectedPadId('1'); } else setSelectedCompId(null);
+                  }}
+                  style={{
+                    padding: '2px 8px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    backgroundColor: caraPlaca === 'A' ? '#1f242d' : 'transparent',
+                    color: caraPlaca === 'A' ? '#f3f4f6' : '#8b92a5',
+                    fontSize: '0.7rem',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Cara A {sectorActivoInfo.compsA > 0 ? `(${sectorActivoInfo.compsA})` : ''}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCaraPlaca('B');
+                    const compB = componentes.find(c => c.cara === 'B');
+                    if (compB) { setSelectedCompId(compB.id); setSelectedPadId('1'); } else setSelectedCompId(null);
+                  }}
+                  style={{
+                    padding: '2px 8px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    backgroundColor: caraPlaca === 'B' ? '#1f242d' : 'transparent',
+                    color: caraPlaca === 'B' ? '#f3f4f6' : '#8b92a5',
+                    fontSize: '0.7rem',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Cara B {sectorActivoInfo.compsB > 0 ? `(${sectorActivoInfo.compsB})` : ''}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setModalExploradorSectores(true)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '3px 8px',
+                  borderRadius: '5px',
+                  border: '1px solid #1f242d',
+                  backgroundColor: '#161920',
+                  color: '#9ca3af',
+                  fontSize: '0.7rem',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+              >
+                <FolderOpen size={12} /> Sectores
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <button
+                type="button"
+                onClick={() => setEspejoHorizontal(prev => !prev)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '3px 8px',
+                  borderRadius: '5px',
+                  border: '1px solid #1f242d',
+                  backgroundColor: espejoHorizontal ? '#1a2232' : '#161920',
+                  color: espejoHorizontal ? '#60a5fa' : '#9ca3af',
+                  fontSize: '0.7rem',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+                title="Espejo horizontal (útil al observar la placa invertida)"
+              >
+                <FlipHorizontal size={12} /> Espejo
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setModoHilos(prev => prev === 'activo' ? 'todos' : (prev === 'todos' ? 'off' : 'activo'))}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '3px 8px',
+                  borderRadius: '5px',
+                  border: '1px solid #1f242d',
+                  backgroundColor: modoHilos === 'off' ? '#161920' : '#16202e',
+                  color: modoHilos === 'off' ? '#8b92a5' : '#cbd5e1',
+                  fontSize: '0.7rem',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+              >
+                <Link size={12} /> Hilos: {modoHilos === 'activo' ? 'Activa' : (modoHilos === 'todos' ? 'Todas' : 'Off')}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setModalColoresAbierto(true)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '3px 8px',
+                  borderRadius: '5px',
+                  border: '1px solid #1f242d',
+                  backgroundColor: '#161920',
+                  color: '#cbd5e1',
+                  fontSize: '0.7rem',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+                title="Configurar paleta de colores por tipo de línea"
+              >
+                <Palette size={12} /> Colores
+              </button>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '3px', backgroundColor: '#090a0c', border: '1px solid #1f242d', borderRadius: '5px', padding: '1px 4px' }}>
+                <button
+                  type="button"
+                  onClick={() => zoomCentro(1 / 1.25)}
+                  style={{ background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer', padding: '2px', display: 'flex' }}
+                  title="Alejar"
+                >
+                  <ZoomOut size={12} />
+                </button>
+                <span style={{ fontFamily: "Consolas, 'JetBrains Mono', monospace", fontSize: '0.68rem', color: '#cbd5e1', minWidth: '36px', textAlign: 'center' }}>
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => zoomCentro(1.25)}
+                  style={{ background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer', padding: '2px', display: 'flex' }}
+                  title="Acercar"
+                >
+                  <ZoomIn size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fitToView()}
+                  style={{ background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer', padding: '2px', display: 'flex' }}
+                  title="Encuadrar todo"
+                >
+                  <Maximize2 size={12} />
+                </button>
+              </div>
+
+              {secuencias.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPanelSecuenciasAbierto(prev => !prev)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '3px 8px',
+                    borderRadius: '5px',
+                    border: '1px solid #1f242d',
+                    backgroundColor: panelSecuenciasAbierto ? '#1f242d' : '#161920',
+                    color: '#e5e7eb',
+                    fontSize: '0.7rem',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  <Play size={11} /> Secuencias ({secuencias.length})
+                </button>
+              )}
+            </div>
+          </div>
+        </>
+      ) : (
       <div style={styles.header}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <span style={{ fontSize: '0.95rem', fontWeight: 'bold', color: '#60a5fa', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -4635,6 +5288,7 @@ export default function VisorMapeoPCB({
           )}
         </div>
       </div>
+      )}
 
       {/* 2. BARRA COMPACTA DE CAPAS, HILOS BORNEO Y MATRIZ (Oculta en Modo Solo Ver) */}
       {!esModoVista && (
@@ -5081,11 +5735,13 @@ export default function VisorMapeoPCB({
       {/* 3. AREA CENTRAL: LIENZO SVG + PANEL LATERAL */}
       <div style={{ display: 'flex', flex: 1, position: 'relative', minHeight: '500px', overflow: 'hidden' }}>
 
-        {/* LIENZO SVG */}
+        {/* LIENZO SVG (Oculto únicamente si Modo Consulta está en vista solo 'esquema') */}
+        {(!esModoVista || layoutConsulta !== 'esquema') && (
         <div
           ref={svgContainerRef}
           style={{
             ...styles.canvasContainer,
+            ...(esModoVista ? { backgroundColor: '#090a0c' } : {}),
             cursor: tool === 'pan' ? (isPanning ? 'grabbing' : 'grab') : (isDraggingComp ? 'move' : ((pinFpcActivoParaVincular || modoConectarPistas) ? 'crosshair' : 'default'))
           }}
           onMouseDown={handleMouseDown}
@@ -5793,12 +6449,14 @@ export default function VisorMapeoPCB({
           </div>
           )}
 
-          {/* Zoom Controls Overlay */}
+          {/* Zoom Controls Overlay (Oculto en Modo Consulta IDE porque ya está en la sub-barra) */}
+          {!esModoVista && (
           <div style={styles.zoomControls}>
             <button onClick={() => zoomCentro(1.25)} style={styles.zoomBtn} title="Acercar"><ZoomIn size={16} /></button>
             <button onClick={() => zoomCentro(1 / 1.25)} style={styles.zoomBtn} title="Alejar"><ZoomOut size={16} /></button>
             <button onClick={() => fitToView()} style={styles.zoomBtn} title="Ajustar imagen a la vista"><Maximize2 size={15} /></button>
           </div>
+          )}
 
           {/* Botón flotante para reabrir el panel de detalles cuando está oculto (solo en Diagnóstico y Estudio) */}
           {!sidebarAbierto && !esModoVista && (
@@ -6070,7 +6728,7 @@ export default function VisorMapeoPCB({
             ref={svgRef}
             width="100%"
             height="100%"
-            style={{ display: 'block', backgroundColor: '#0a0d16' }}
+            style={{ display: 'block', backgroundColor: esModoVista ? '#090a0c' : '#0a0d16' }}
           >
             <defs>
               <pattern id="gridPattern" width="30" height="30" patternUnits="userSpaceOnUse">
@@ -6127,9 +6785,11 @@ export default function VisorMapeoPCB({
                 }
               `}</style>
             </defs>
-            <rect width="100%" height="100%" fill="url(#gridPattern)" />
+            {(!esModoVista || mostrarGridConsulta) && (
+              <rect width="100%" height="100%" fill="url(#gridPattern)" opacity={esModoVista ? 0.25 : 1} />
+            )}
 
-            <g transform={`translate(${posicion.x}, ${posicion.y}) scale(${zoom})`}>
+            <g transform={`translate(${posicion.x}, ${posicion.y}) scale(${zoom})${esModoVista && espejoHorizontal ? ` translate(${placaSize.w}, 0) scale(-1, 1)` : ''}`}>
 
               {/* CAPA 1: IMAGEN DE PLACA (CARA A / CARA B) */}
               {showPlaca && activeImgPlacaUrl && (
@@ -6331,50 +6991,82 @@ export default function VisorMapeoPCB({
                             </g>
                           )}
 
-                          {/* ESTADO 2: SELECCIÓN SIMPLE PARA CONSULTA / INSPECCIÓN (ANIMACIÓN PRO ACTIVA EXTERNA) */}
+                          {/* ESTADO 2: SELECCIÓN SIMPLE PARA CONSULTA / INSPECCIÓN */}
                           {isPadSelected && !autoHoldActivo && (
-                            <g style={{ pointerEvents: 'none' }}>
-                              {/* Halo radar dinámico expansivo que irradia desde el exterior del pin */}
-                              <circle
-                                className="pin-radar-pulse"
-                                cx={padX + pad.w / 2}
-                                cy={padY + pad.h / 2}
-                                fill="none"
-                                stroke="#00ffff"
-                                vectorEffect="non-scaling-stroke"
-                              />
-                              {/* Marco con respiración luminosa cian (Neon Glow) EXTERIOR, sin alterar el interior del pin */}
+                            esModoVista ? (
                               <rect
-                                className="pin-selected-glow-rect"
-                                x={padX - 3}
-                                y={padY - 3}
-                                width={pad.w + 6}
-                                height={pad.h + 6}
-                                rx="4"
-                                ry="4"
+                                x={padX - 2.5}
+                                y={padY - 2.5}
+                                width={pad.w + 5}
+                                height={pad.h + 5}
+                                rx="3"
+                                ry="3"
                                 fill="none"
-                                stroke="#00ffff"
-                                strokeWidth="2"
+                                stroke="#ffffff"
+                                strokeWidth="1.8"
                                 vectorEffect="non-scaling-stroke"
+                                style={{ pointerEvents: 'none' }}
                               />
-                            </g>
+                            ) : (
+                              <g style={{ pointerEvents: 'none' }}>
+                                {/* Halo radar dinámico expansivo que irradia desde el exterior del pin */}
+                                <circle
+                                  className="pin-radar-pulse"
+                                  cx={padX + pad.w / 2}
+                                  cy={padY + pad.h / 2}
+                                  fill="none"
+                                  stroke="#00ffff"
+                                  vectorEffect="non-scaling-stroke"
+                                />
+                                {/* Marco con respiración luminosa cian (Neon Glow) EXTERIOR, sin alterar el interior del pin */}
+                                <rect
+                                  className="pin-selected-glow-rect"
+                                  x={padX - 3}
+                                  y={padY - 3}
+                                  width={pad.w + 6}
+                                  height={pad.h + 6}
+                                  rx="4"
+                                  ry="4"
+                                  fill="none"
+                                  stroke="#00ffff"
+                                  strokeWidth="2"
+                                  vectorEffect="non-scaling-stroke"
+                                />
+                              </g>
+                            )
                           )}
 
                           {/* ESTADO 3: COINCIDENCIA DE LÍNEA / MISMO NET EN LA PLACA */}
                           {isNetMatch && !isPadSelected && (
-                            <rect
-                              x={padX - 2}
-                              y={padY - 2}
-                              width={pad.w + 4}
-                              height={pad.h + 4}
-                              rx="3"
-                              ry="3"
-                              fill="rgba(0, 255, 255, 0.08)"
-                              stroke="#00e5ff"
-                              strokeWidth="1.5"
-                              vectorEffect="non-scaling-stroke"
-                              style={{ pointerEvents: 'none', filter: 'drop-shadow(0 0 3px rgba(0,255,255,0.4))' }}
-                            />
+                            esModoVista ? (
+                              <rect
+                                x={padX - 1.5}
+                                y={padY - 1.5}
+                                width={pad.w + 3}
+                                height={pad.h + 3}
+                                rx="2.5"
+                                ry="2.5"
+                                fill="rgba(239, 68, 68, 0.16)"
+                                stroke="#ef4444"
+                                strokeWidth="1.4"
+                                vectorEffect="non-scaling-stroke"
+                                style={{ pointerEvents: 'none' }}
+                              />
+                            ) : (
+                              <rect
+                                x={padX - 2}
+                                y={padY - 2}
+                                width={pad.w + 4}
+                                height={pad.h + 4}
+                                rx="3"
+                                ry="3"
+                                fill="rgba(0, 255, 255, 0.08)"
+                                stroke="#00e5ff"
+                                strokeWidth="1.5"
+                                vectorEffect="non-scaling-stroke"
+                                style={{ pointerEvents: 'none', filter: 'drop-shadow(0 0 3px rgba(0,255,255,0.4))' }}
+                              />
+                            )
                           )}
 
                           {/* RESALTADO TEMPORAL AL PASAR MOUSE SOBRE PIN FPC EN LA BANDEJA */}
@@ -6404,7 +7096,7 @@ export default function VisorMapeoPCB({
                             rx={(pad.forma === 'circle' || comp.tipo === 'TestPoint') ? Math.min(pad.w, pad.h) / 2 : 2}
                             ry={(pad.forma === 'circle' || comp.tipo === 'TestPoint') ? Math.min(pad.w, pad.h) / 2 : 2}
                             fill={obtenerColorDePad(pad, comp.id)}
-                            stroke={isPadSelected ? '#ffffff' : (isNetMatch ? '#00ffff' : (isHoveredFpcMatch ? '#f59e0b' : '#000000'))}
+                            stroke={isPadSelected ? '#ffffff' : (isNetMatch ? (esModoVista ? '#ef4444' : '#00ffff') : (isHoveredFpcMatch ? '#f59e0b' : '#000000'))}
                             strokeWidth={isPadSelected ? '2' : (isNetMatch ? '1.5' : '1')}
                             vectorEffect="non-scaling-stroke"
                             style={{ cursor: (pinFpcActivoParaVincular || modoConectarPistas) ? 'crosshair' : 'pointer', transition: 'fill 0.2s' }}
@@ -6453,6 +7145,29 @@ export default function VisorMapeoPCB({
                           >
                             {pad.id}
                           </text>
+
+                          {/* Valor de referencia sobre el pad cuando Valores está activo en Consulta */}
+                          {esModoVista && mostrarValoresPads && zoom >= 1.4 && pad.tipo !== 'GND' && pad.netName !== 'GND' && (() => {
+                            const vRef = extraerValorPad(pad, activeScale, 'sano');
+                            if (!vRef || vRef === '---') return null;
+                            return (
+                              <text
+                                x={padX + pad.w / 2}
+                                y={padY + pad.h + 5.5}
+                                textAnchor="middle"
+                                fill="#34d399"
+                                style={{
+                                  fontFamily: "Consolas, 'JetBrains Mono', monospace",
+                                  fontSize: '4.5px',
+                                  fontWeight: 'bold',
+                                  pointerEvents: 'none',
+                                  userSelect: 'none'
+                                }}
+                              >
+                                {vRef}
+                              </text>
+                            );
+                          })()}
                         </g>
                       );
                     })}
@@ -6818,9 +7533,253 @@ export default function VisorMapeoPCB({
                   </div>
                 </div>
               </div>
-            );
-          })()}
-        </div>
+              );
+            })()}
+
+            {/* PÍLDORA FLOTANTE DE RED ANCLADA AL PAD SELECCIONADO (Solo Modo Consulta IDE) */}
+            {esModoVista && compActivo && padActivo && activeNetName && (() => {
+              const rawCx = compActivo.x + padActivo.x_rel + padActivo.w / 2;
+              const cx = espejoHorizontal ? (placaSize.w - rawCx) : rawCx;
+              const cy = compActivo.y + padActivo.y_rel;
+              const sx = posicion.x + cx * zoom;
+              const sy = posicion.y + cy * zoom;
+              return (
+                <div
+                  className="interactive-handle"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  style={{
+                    position: 'absolute',
+                    left: `${sx}px`,
+                    top: `${Math.max(10, sy - 34)}px`,
+                    transform: 'translateX(-50%)',
+                    zIndex: 45,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    backgroundColor: '#111317',
+                    border: '1px solid #2a313e',
+                    borderRadius: '6px',
+                    padding: '3px 8px',
+                    fontFamily: "Consolas, 'JetBrains Mono', monospace",
+                    fontSize: '0.73rem',
+                    fontWeight: 600,
+                    color: '#f3f4f6',
+                    whiteSpace: 'nowrap',
+                    pointerEvents: 'auto'
+                  }}
+                >
+                  <span>{activeNetName}</span>
+                  <button
+                    type="button"
+                    onClick={() => { setSelectedCompId(null); setSelectedPadId(null); }}
+                    style={{ background: 'none', border: 'none', color: '#8b92a5', cursor: 'pointer', padding: 0, display: 'flex' }}
+                    title="Limpiar selección (Esc)"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              );
+            })()}
+
+            {/* NAVEGADOR FLOTANTE INFERIOR DE PADS DE LA LÍNEA (< Anterior | 1 de N | Siguiente >) */}
+            {esModoVista && padsLineaActivaLista.length > 1 && (
+              <div
+                className="interactive-handle"
+                onMouseDown={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  bottom: '40px',
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 45,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '2px',
+                  backgroundColor: '#111317',
+                  border: '1px solid #1f242d',
+                  borderRadius: '8px',
+                  padding: '3px',
+                  pointerEvents: 'auto'
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => navegarPadLinea(-1)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '4px 10px',
+                    borderRadius: '5px',
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    color: '#cbd5e1',
+                    fontSize: '0.73rem',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                  title="Pad anterior de la línea (Flecha Izquierda)"
+                >
+                  <ChevronLeft size={13} /> Anterior
+                </button>
+                <span
+                  style={{
+                    padding: '0 10px',
+                    fontFamily: "Consolas, 'JetBrains Mono', monospace",
+                    fontSize: '0.74rem',
+                    fontWeight: 700,
+                    color: '#f3f4f6',
+                    borderLeft: '1px solid #1f242d',
+                    borderRight: '1px solid #1f242d'
+                  }}
+                >
+                  {idxPadEnLinea >= 0 ? idxPadEnLinea + 1 : 1} de {padsLineaActivaLista.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => navegarPadLinea(1)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '4px 10px',
+                    borderRadius: '5px',
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    color: '#cbd5e1',
+                    fontSize: '0.73rem',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                  title="Siguiente pad de la línea (Flecha Derecha)"
+                >
+                  Siguiente <ChevronRight size={13} />
+                </button>
+              </div>
+            )}
+
+            {/* BARRA INFERIOR DE FILTROS DE CAPAS (Solo Modo Consulta IDE) */}
+            {esModoVista && (
+              <div
+                className="interactive-handle"
+                onMouseDown={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  height: '28px',
+                  backgroundColor: '#0d0f13',
+                  borderTop: '1px solid #1f242d',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '0 12px',
+                  zIndex: 40
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  {[
+                    { id: 'vista', label: 'Vista', active: showPlaca, toggle: () => setShowPlaca(prev => !prev) },
+                    { id: 'grid', label: 'Cuadrícula', active: mostrarGridConsulta, toggle: () => setMostrarGridConsulta(prev => !prev) },
+                    { id: 'buses', label: 'Buses', active: mostrarBusesColores, toggle: () => setMostrarBusesColores(prev => !prev) },
+                    { id: 'bordes', label: 'Bordes', active: showHitbox, toggle: () => setShowHitbox(prev => !prev) },
+                    { id: 'nombres', label: 'Nombres', active: showComponentNames, toggle: () => setShowComponentNames(prev => !prev) },
+                    { id: 'valores', label: 'Valores', active: mostrarValoresPads, toggle: () => setMostrarValoresPads(prev => !prev) }
+                  ].map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={item.toggle}
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: '4px',
+                        border: item.active ? '1px solid #2b4c7e' : '1px solid transparent',
+                        backgroundColor: item.active ? '#162032' : 'transparent',
+                        color: item.active ? '#93c5fd' : '#8b92a5',
+                        fontSize: '0.69rem',
+                        fontWeight: 600,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                <span style={{ fontSize: '0.68rem', color: '#6b7280' }}>
+                  {activeNetName ? `Línea activa: ${activeNetName}` : 'Haz clic en un pad para inspeccionar'}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* PANEL DE DOCUMENTO / ESQUEMÁTICO DIVIDIDO (Solo Modo Consulta IDE) */}
+        {esModoVista && (layoutConsulta === 'placa_esquema' || layoutConsulta === 'esquema') && (
+          <div
+            style={{
+              flex: layoutConsulta === 'esquema' ? 1 : '0 0 42%',
+              height: '100%',
+              backgroundColor: '#0b0d11',
+              borderLeft: layoutConsulta === 'placa_esquema' ? '1px solid #1f242d' : 'none',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden'
+            }}
+          >
+            <div style={{
+              height: '32px',
+              padding: '0 12px',
+              borderBottom: '1px solid #1f242d',
+              backgroundColor: '#111317',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              fontSize: '0.73rem',
+              color: '#cbd5e1',
+              fontWeight: 600
+            }}>
+              <span>Documento</span>
+              <span style={{ fontSize: '0.67rem', color: imgEsquemaUrl ? '#34d399' : '#6b7280' }}>
+                {imgEsquemaUrl ? 'Esquema vinculado' : 'Sin vínculo exacto'}
+              </span>
+            </div>
+            <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'auto', padding: '16px' }}>
+              {imgEsquemaUrl ? (
+                <img
+                  src={imgEsquemaUrl}
+                  alt={`Esquemático ${sectorPlaca}`}
+                  style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: '4px' }}
+                />
+              ) : (
+                <div style={{ textAlign: 'center', color: '#6b7280', fontSize: '0.78rem' }}>
+                  Este sector todavía no tiene un esquemático vinculado.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* INSPECTOR TÉCNICO DERECHO DE SOLO LECTURA (Modo Consulta IDE) */}
+        {esModoVista && inspectorConsultaAbierto && (
+          <InspectorConsultaPro
+            componentes={componentes}
+            compActivo={compActivo}
+            padActivo={padActivo}
+            activeNetName={activeNetName}
+            activeScale={activeScale}
+            onCambiarEscala={seleccionarEscala}
+            fpcs={fpcs}
+            fpcBateria={fpcBateria}
+            themeColores={themeColores}
+            reproduccionActiva={reproduccionActiva}
+            onAnimarRed={iniciarAnimacionRedActiva}
+            onDetenerAnimacion={() => setReproduccionActiva(null)}
+            onSeleccionarPad={seleccionarPadYNavegar}
+            onVerTodaLaLinea={verTodaLaLinea}
+            onLimpiarSeleccion={() => { setSelectedCompId(null); setSelectedPadId(null); }}
+          />
+        )}
 
         {/* SIDEBAR DERECHO: DETALLES, EDICIÓN, TIPO DE LÍNEA Y NET NAMES (Oculto en Modo Solo Ver) */}
         {sidebarAbierto && !esModoVista && (
@@ -8533,6 +9492,45 @@ export default function VisorMapeoPCB({
           </div>
         </div>
       )}
+
+      {/* BARRA DE ESTADO INFERIOR (22px, Solo Modo Consulta IDE) */}
+      {esModoVista && (() => {
+        const totalPads = componentes.reduce((acc, c) => acc + (c.pads?.length || 0), 0);
+        const netsSet = new Set();
+        componentes.forEach(c => (c.pads || []).forEach(p => { if (esRedPropagable(p.netName)) netsSet.add(normalizarNetName(p.netName)); }));
+        return (
+          <div style={{
+            height: '22px',
+            backgroundColor: '#0b0d11',
+            borderTop: '1px solid #1f242d',
+            padding: '0 12px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            fontSize: '0.67rem',
+            color: '#6b7280',
+            fontFamily: "Consolas, 'JetBrains Mono', monospace",
+            flexShrink: 0
+          }}>
+            <span>
+              {totalPads.toLocaleString()} pads · {netsSet.size.toLocaleString()} líneas · {componentes.length.toLocaleString()} componentes
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+              <span>{imgEsquemaUrl ? 'Esquema disponible' : 'Sin esquema vinculado'}</span>
+              <span ref={statusCoordsRef} style={{ color: '#9ca3af', minWidth: '115px', textAlign: 'right' }}>
+                x 0.0 · y 0.0
+              </span>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL DE CONFIGURACIÓN DE COLORES POR TIPO DE LÍNEA */}
+      <ModalColoresLineas
+        abierto={modalColoresAbierto}
+        onCerrar={() => setModalColoresAbierto(false)}
+        onGuardar={(cfg) => setThemeColores(cfg)}
+      />
     </div>
   );
 }
